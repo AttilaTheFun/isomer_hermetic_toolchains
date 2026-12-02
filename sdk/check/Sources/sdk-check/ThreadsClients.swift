@@ -60,9 +60,15 @@ struct ThreadsClients: ParsableCommand {
             "--swift-sdks-path", swiftSDKsPath, "--swift-sdk", swiftSDK, "--static-swift-stdlib", "-c", "release",
         ], environment: environment)
         var failures: [String] = []
-        for (product, expected) in [("TaskGroupCheck", ["concurrency: ok"]),
-                                    ("CxxExceptionsCheck", ["main caught int 42", "caught 2 of 4 threads", "exceptions: ok"])] {
-            let check = product == "TaskGroupCheck" ? "taskgroup" : "cxx-exceptions"
+        let checks: [(product: String, check: String, expected: [String])] = [
+            ("TaskGroupCheck", "taskgroup", ["concurrency: ok"]),
+            ("CxxExceptionsCheck", "cxx-exceptions", ["main caught int 42", "caught 2 of 4 threads", "exceptions: ok"]),
+            // The C++ standard library's Swift overlay (sdk/patches/swift/0005).
+            ("CxxStringCheck", "cxx-strings", ["strings: ok"]),
+            // <csignal> with the toolset's own flags (_WASI_EMULATED_SIGNAL).
+            ("SignalsCheck", "signals", ["signals: ok"]),
+        ]
+        for (product, check, expected) in checks {
             guard let program = FileManager.default.enumerator(atPath: scratch)?
                 .compactMap({ $0 as? String })
                 .first(where: { $0.hasSuffix("/release/\(product).wasm") }) else {
@@ -121,6 +127,11 @@ struct ThreadsClients: ParsableCommand {
                 .executableTarget(name: "TaskGroupCheck", swiftSettings: [.swiftLanguageMode(.v5)], linkerSettings: stack),
                 .target(name: "Throwing"),
                 .executableTarget(name: "CxxExceptionsCheck", dependencies: ["Throwing"],
+                                  swiftSettings: [.swiftLanguageMode(.v5)], linkerSettings: stack),
+                .executableTarget(name: "CxxStringCheck",
+                                  swiftSettings: [.swiftLanguageMode(.v5), .interoperabilityMode(.Cxx)], linkerSettings: stack),
+                .target(name: "Signals"),
+                .executableTarget(name: "SignalsCheck", dependencies: ["Signals"],
                                   swiftSettings: [.swiftLanguageMode(.v5)], linkerSettings: stack),
             ],
             cxxLanguageStandard: .cxx17
@@ -288,6 +299,52 @@ struct ThreadsClients: ParsableCommand {
             std::fflush(stdout);
             return caught.load();
         }
+        """#),
+        ("Sources/CxxStringCheck/main.swift", #"""
+        import CxxStdlib
+        import WASILibc
+
+        // String to std.string and back: the overlay's initializers.
+        let cxx = std.string("isomer \u{2192} wasm")
+        let back = String(cxx)
+        print(back == "isomer \u{2192} wasm" && cxx.size() == 15 ? "strings: ok" : "strings: FAILED (\(back))")
+        exit(back == "isomer \u{2192} wasm" ? 0 : 1)
+        """#),
+        ("Sources/Signals/include/Signals.h", #"""
+        #ifdef __cplusplus
+        extern "C" {
+        #endif
+
+        /// A handler set with std::signal and std::raise'd: 1 if it ran.
+        int raised_signal(void);
+
+        #ifdef __cplusplus
+        }
+        #endif
+        """#),
+        ("Sources/Signals/Signals.cpp", #"""
+        // No _WASI_EMULATED_SIGNAL here: the toolset defines it.
+        #include "Signals.h"
+
+        #include <csignal>
+
+        static volatile std::sig_atomic_t handled = 0;
+
+        static void handler(int) { handled = 1; }
+
+        int raised_signal(void) {
+            std::signal(SIGUSR1, handler);
+            std::raise(SIGUSR1);
+            return handled;
+        }
+        """#),
+        ("Sources/SignalsCheck/main.swift", #"""
+        import Signals
+        import WASILibc
+
+        let ran = raised_signal()
+        print(ran == 1 ? "signals: ok" : "signals: FAILED")
+        exit(ran == 1 ? 0 : 1)
         """#),
         ("Sources/CxxExceptionsCheck/main.swift", #"""
         import Throwing
