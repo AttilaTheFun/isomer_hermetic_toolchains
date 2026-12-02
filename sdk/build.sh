@@ -479,23 +479,28 @@ JSON
     # takes it from static-executable-args.lnk; rules_swift, which links by
     # itself, from here). rules_swift wants cxxCompiler's options to be
     # cCompiler's.
+    # wasi-libc's <signal.h> is an #error without _WASI_EMULATED_SIGNAL, which
+    # the C++ this SDK exists for includes (<csignal>), so it's defined for
+    # every compile here and its library linked (-lwasi-emulated-signal):
+    # signal() and raise() within the instance, no process signals.
     cat > "$THREADS_DIR/toolset.json" <<'JSON'
 {
   "cCompiler" : {
     "extraCLIOptions" : [
       "-matomics", "-mbulk-memory", "-mthread-model", "posix", "-pthread", "-ftls-model=local-exec",
-      "-fwasm-exceptions", "-mllvm", "-wasm-use-legacy-eh=false"
+      "-fwasm-exceptions", "-mllvm", "-wasm-use-legacy-eh=false", "-D_WASI_EMULATED_SIGNAL"
     ]
   },
   "cxxCompiler" : {
     "extraCLIOptions" : [
       "-matomics", "-mbulk-memory", "-mthread-model", "posix", "-pthread", "-ftls-model=local-exec",
-      "-fwasm-exceptions", "-mllvm", "-wasm-use-legacy-eh=false"
+      "-fwasm-exceptions", "-mllvm", "-wasm-use-legacy-eh=false", "-D_WASI_EMULATED_SIGNAL"
     ]
   },
   "linker" : {
     "extraCLIOptions" : [
-      "--import-memory", "--export-memory", "--shared-memory", "--max-memory=1073741824", "-lunwind"
+      "--import-memory", "--export-memory", "--shared-memory", "--max-memory=1073741824", "-lunwind",
+      "-lwasi-emulated-signal"
     ]
   },
   "rootPath" : "swift.xctoolchain/usr/bin",
