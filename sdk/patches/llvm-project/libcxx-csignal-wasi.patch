@@ -1,0 +1,19 @@
+libc++: the csignal module needs signals WASI doesn't have
+
+wasi-libc's <signal.h> is an #error without -D_WASI_EMULATED_SIGNAL, so
+libc++'s std module couldn't build for WASI with csignal in it (the
+CxxStdlib overlay's build stopped on it). The module requires !wasip1, as
+Isomer's SDK has it in its bundles' module.modulemap
+(sdk/patches/wasm-cxx-interop.patch).
+
+diff --git a/libcxx/include/module.modulemap.in b/libcxx/include/module.modulemap.in
+--- a/libcxx/include/module.modulemap.in
++++ b/libcxx/include/module.modulemap.in
+@@ -1162,6 +1162,7 @@
+   }
+ 
+   module csignal {
++    requires !wasip1 // wasi-libc's <signal.h> is an #error without -D_WASI_EMULATED_SIGNAL
+     header "csignal"
+     export *
+   }
