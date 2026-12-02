@@ -207,6 +207,19 @@ struct BuildThreadsRuntime: ParsableCommand {
         guard fileManager.fileExists(atPath: cxx) else { throw CheckFailure("the install has no \(cxx)") }
         try? fileManager.removeItem(atPath: "\(staticDir)/wasi/libswiftCxx.a")
         try fileManager.copyItem(atPath: cxx, toPath: "\(staticDir)/wasi/libswiftCxx.a")
+        // The C++ standard library's overlay (String <-> std.string; built for
+        // WASI by sdk/patches/swift/0005) the same way: its library, and its
+        // module where the install left it only beside the dynamic resources.
+        let cxxStdlib = "\(usr)/lib/swift/wasi/libswiftCxxStdlib.a"
+        guard fileManager.fileExists(atPath: cxxStdlib) else { throw CheckFailure("the install has no \(cxxStdlib)") }
+        try? fileManager.removeItem(atPath: "\(staticDir)/wasi/libswiftCxxStdlib.a")
+        try fileManager.copyItem(atPath: cxxStdlib, toPath: "\(staticDir)/wasi/libswiftCxxStdlib.a")
+        let cxxStdlibModule = "CxxStdlib.swiftmodule"
+        if !fileManager.fileExists(atPath: "\(staticDir)/wasi/\(cxxStdlibModule)") {
+            let dynamicModule = "\(usr)/lib/swift/wasi/\(cxxStdlibModule)"
+            guard fileManager.fileExists(atPath: dynamicModule) else { throw CheckFailure("the install has no \(cxxStdlibModule)") }
+            try fileManager.copyItem(atPath: dynamicModule, toPath: "\(staticDir)/wasi/\(cxxStdlibModule)")
+        }
         // What a static-stdlib SDK doesn't use: the dynamic resources (the
         // SDK's swift-sdk.json names swift_static for both), the runtime's
         // headers, the API scripts and editor files the install adds.

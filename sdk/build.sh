@@ -615,11 +615,21 @@ done
 if [ "$PLATFORM" = wasi ]; then
     patch -d "$PRUNED" -p1 --forward --no-backup-if-mismatch < "$REPO/sdk/patches/wasm-cxx-interop.patch"
     if [ $THREADS = 1 ]; then
-        sed -e 's|/wasm32-unknown-wasip1/|/wasm32-unknown-wasip1-threads/|g' "$REPO/sdk/patches/wasm-cxx-interop.patch" |
-            patch -d "$PRUNED" -p1 --forward --no-backup-if-mismatch
-        [ -f "$PRUNED/$BUNDLE/$(static_rel_of wasm32-threads)/wasi/libswiftCxx.a" ] ||
-            { echo "the threads runtime has no libswiftCxx.a in its static resources" >&2; exit 1; }
-        echo "  in: the C++ interop module maps (wasm32-threads)"
+        # The threads runtime is built here from sources that carry the same
+        # two fixes (sdk/patches/swift/0006, llvm-project/libcxx-csignal-wasi:
+        # the CxxStdlib overlay's own build needs them), so its maps come
+        # fixed: checked, not patched again.
+        threads_static="$PRUNED/$BUNDLE/$(static_rel_of wasm32-threads)"
+        grep -q no_undeclared_includes "$threads_static/wasi/wasm32/wasi-libc.modulemap" ||
+            { echo "the threads runtime's wasi-libc.modulemap lacks the C++ interop fix" >&2; exit 1; }
+        grep -A1 "module csignal" "$PRUNED/$BUNDLE/swift-$SWIFT_VERSION-RELEASE_wasm/wasm32-unknown-wasip1-threads/WASI.sdk/include/c++/v1/module.modulemap" |
+            grep -q 'requires !wasip1' ||
+            { echo "the threads runtime's libc++ module map lets csignal in" >&2; exit 1; }
+        for lib in libswiftCxx.a libswiftCxxStdlib.a; do
+            [ -f "$threads_static/wasi/$lib" ] ||
+                { echo "the threads runtime has no $lib in its static resources" >&2; exit 1; }
+        done
+        echo "  in: the C++ interop module maps and the CxxStdlib overlay (wasm32-threads)"
     fi
     for arch in "${ARCHES[@]}"; do
         [ "$arch" != wasm32-threads ] || continue

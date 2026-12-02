@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Agent <344224964+logan-shire-agent[bot]@users.noreply.github.com>
+Date: Tue, 2 Dec 2026 06:00:00 -0500
+Subject: [wasm] The CxxStdlib overlay for WASI
+
+The C++ standard library's Swift overlay (`std`: String <-> std.string,
+std.vector's collection conformances) was built for every SDK but WASI,
+so a wasm32 program could `import CxxStdlib` but not convert a String to
+a std.string or back. WASI's libc++ (built with the sysroot) has what
+the overlay needs.
+---
+ stdlib/public/Cxx/std/CMakeLists.txt | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/stdlib/public/Cxx/std/CMakeLists.txt b/stdlib/public/Cxx/std/CMakeLists.txt
+--- a/stdlib/public/Cxx/std/CMakeLists.txt
++++ b/stdlib/public/Cxx/std/CMakeLists.txt
+@@ -68,7 +68,7 @@
+     DEPLOYMENT_VERSION_XROS ${COMPATIBILITY_MINIMUM_DEPLOYMENT_VERSION_XROS}
+ 
+     LINK_FLAGS "${SWIFT_RUNTIME_SWIFT_LINK_FLAGS}"
+-    TARGET_SDKS ALL_APPLE_PLATFORMS LINUX LINUX_STATIC WINDOWS ANDROID FREEBSD
++    TARGET_SDKS ALL_APPLE_PLATFORMS LINUX LINUX_STATIC WINDOWS ANDROID FREEBSD WASI
+     MACCATALYST_BUILD_FLAVOR zippered
+     INSTALL_IN_COMPONENT compiler
+     INSTALL_BINARY_SWIFTMODULE NON_DARWIN_ONLY
+-- 
+2.46.0
