@@ -268,6 +268,8 @@ package.products += [
     .library(name: "IsomerFoundation", targets: ["IsomerFoundation"]),
     .library(name: "CoreGraphics", targets: ["CoreGraphics"]),
     .library(name: "Combine", targets: ["Combine"]),
+    .library(name: "OSLog", targets: ["OSLog"]),
+    .library(name: "os", targets: ["os"]),
 ]
 
 package.targets += [
@@ -284,6 +286,21 @@ package.targets += [
     .target(
         name: "Combine",
         path: "Isomer/Sources/Combine",
+        swiftSettings: [.swiftLanguageMode(.v5)]
+    ),
+    // Apple's OSLog and os, as Isomer has them off Apple's platforms
+    // (isomer's frameworks/os_log): Logger, os_log, signposts and
+    // OSAllocatedUnfairLock, so `import os` builds with nothing declared.
+    .target(
+        name: "OSLog",
+        dependencies: ["Foundation"],
+        path: "Isomer/Sources/OSLog",
+        swiftSettings: [.swiftLanguageMode(.v5)]
+    ),
+    .target(
+        name: "os",
+        dependencies: ["OSLog", "Foundation"],
+        path: "Isomer/Sources/os",
         swiftSettings: [.swiftLanguageMode(.v5)]
     ),
     .target(
@@ -346,7 +363,7 @@ package.targets += [
 // this package's own links, never a client's.
 //
 // Isomer's own modules are built with library evolution, as an Apple SDK's
-// Foundation, CoreGraphics and Combine are, so that an app's library built
+// Foundation, CoreGraphics, Combine and os are, so that an app's library built
 // for distribution (resilient, `-library-level api`) can import them
 // publicly: isomer's `--@isomer//:library_evolution` builds its other
 // modules so (isomer's docs/library_evolution.md, which measured no frame
@@ -367,7 +384,7 @@ if Context.environment["ISOMER_SWIFT_SDK"] == "1" {
     let cTargets: Set<String> = ["_FoundationCShims", "CWasiThreadIdentity"]
     let resilientTargets: Set<String> = [
         "Foundation", "FoundationNetworking", "IsomerFoundation", "IsomerDispatchTime",
-        "IsomerFoundationInternationalization", "CoreGraphics", "Combine",
+        "IsomerFoundationInternationalization", "CoreGraphics", "Combine", "OSLog", "os",
     ]
     let wasiEmulated = ["wasi-emulated-getpid", "wasi-emulated-signal", "wasi-emulated-mman"]
         .flatMap { ["-Xfrontend", "-public-autolink-library", "-Xfrontend", $0] }
