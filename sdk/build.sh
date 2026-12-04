@@ -614,6 +614,39 @@ done
 # libswiftCxx.a in place.
 if [ "$PLATFORM" = wasi ]; then
     patch -d "$PRUNED" -p1 --forward --no-backup-if-mismatch < "$REPO/sdk/patches/wasm-cxx-interop.patch"
+    # The stock target's toolset takes emulated signals too, as the threads
+    # target's does: wasi-libc's <signal.h> is an #error without
+    # _WASI_EMULATED_SIGNAL, so C and C++ that include it (<csignal>) build
+    # with no flag of their own, and the link takes wasi-libc's signal()
+    # and raise() (within the instance; no process signals). Foundation's
+    # modules already ask for the library (-public-autolink-library).
+    cat > "$PRUNED/$BUNDLE/swift-$SWIFT_VERSION-RELEASE_wasm/wasm32-unknown-wasip1/toolset.json" <<'JSON'
+{
+  "cCompiler" : {
+    "extraCLIOptions" : [
+      "-D_WASI_EMULATED_SIGNAL"
+    ]
+  },
+  "cxxCompiler" : {
+    "extraCLIOptions" : [
+      "-D_WASI_EMULATED_SIGNAL"
+    ]
+  },
+  "linker" : {
+    "extraCLIOptions" : [
+      "-lwasi-emulated-signal"
+    ]
+  },
+  "rootPath" : "swift.xctoolchain/usr/bin",
+  "schemaVersion" : "1.0",
+  "swiftCompiler" : {
+    "extraCLIOptions" : [
+      "-static-stdlib"
+    ]
+  }
+}
+JSON
+    echo "  in: the stock target's toolset with emulated signals"
     if [ $THREADS = 1 ]; then
         # The threads runtime is built here from sources that carry the same
         # two fixes (sdk/patches/swift/0006, llvm-project/libcxx-csignal-wasi:
@@ -1018,12 +1051,17 @@ EOF
 namespace tiny {
 inline int64_t twice(int64_t x) { return 2 * x; }
 std::string greeting(const char *name);
+int signalsWork();
 }
 EOF
         cat > "$CXX/Sources/Tiny/Tiny.cpp" <<'EOF'
 #include "Tiny.h"
+#include <signal.h>
 
 std::string tiny::greeting(const char *name) { return std::string("hello, ") + name; }
+// <signal.h> builds with the toolset's _WASI_EMULATED_SIGNAL, and signal()
+// links (wasi-libc's emulation).
+int tiny::signalsWork() { return signal(SIGUSR1, SIG_IGN) == SIG_ERR ? 0 : 1; }
 EOF
         cat > "$CXX/Sources/CxxClient/main.swift" <<'EOF'
 import CxxStdlib
@@ -1033,7 +1071,7 @@ import Tiny
 // No CxxStdlib overlay on wasm (no String <-> std.string), and c_str()'s
 // pointer into the string isn't imported: its size stands for it.
 let greeting = tiny.greeting("wasm")
-print("cxx:", tiny.twice(21), greeting.size(), URL(string: "https://isomer.dev/a")?.host ?? "-")
+print("cxx:", tiny.twice(21), greeting.size(), URL(string: "https://isomer.dev/a")?.host ?? "-", "signals", tiny.signalsWork())
 EOF
         env "$(swiftpm_env "$arch")" "$BIN/swift" build --build-system native --package-path "$CXX" --scratch-path "$CXX/.build" \
             --swift-sdks-path "$CHECK_SDKS" --swift-sdk "$(swift_sdk_of "$arch")" -c release
@@ -1042,7 +1080,7 @@ EOF
         else
             output="$("${RUN_WASM[@]}" "$CXX_BIN" 2>&1)" || bad="$bad the C++ interop client failed under WasmKit;"
             echo "C++ interop under WasmKit:"; printf '%s\n' "$output" | sed 's/^/  | /'
-            [[ "$output" == *"cxx: 42 11 isomer.dev"* ]] || bad="$bad the C++ interop client printed otherwise;"
+            [[ "$output" == *"cxx: 42 11 isomer.dev signals 1"* ]] || bad="$bad the C++ interop client printed otherwise;"
         fi
         # A download task: its body written to a file through the transport's
         # `download` (here the default, `send` then the file), over a
