@@ -1,8 +1,8 @@
 {
-  "version": "11.21",
+  "version": "11.23",
   "sources": [
-    {"name": "wine", "url": "https://dl.winehq.org/wine/source/{major}.x/wine-{version}.tar.xz", "sha256": "5a40f593432d81fd3a1646db503f21ce42b8894d6d80c34c3a48b886edc54e3d"},
-    {"name": "staging", "url": "https://github.com/wine-staging/wine-staging/archive/refs/tags/v{version}.tar.gz", "sha256": "a6174c005f549717f5329a952dcf2de0948b5faec310c2416d3cb7fad56f1645"},
+    {"name": "wine", "url": "https://dl.winehq.org/wine/source/{major}.x/wine-{version}.tar.xz", "sha256": "b3eeee8837383b3eefb65e5b95851a2568d1dc54702cb100207dd0082b1a227f"},
+    {"name": "staging", "url": "https://github.com/wine-staging/wine-staging/archive/refs/tags/v{version}.tar.gz", "sha256": "f63aad71782cf882e50a027540049641324d789b13491b2f3191c418891d463f"},
     {"name": "llvm-mingw", "url": "https://github.com/mstorsjo/llvm-mingw/releases/download/20261104/llvm-mingw-20261104-ucrt-ubuntu-22.04-aarch64.tar.xz", "sha256": "595e95bdffabfc62559fe26e30bdfbccf277cbaed4902793555015ee47306b94"}
   ],
   "platform": "arm64-ubuntu26.04",
