@@ -92,7 +92,9 @@ Every SDK build checks its bundle before it is packed for release
 (sdk/build.sh's check step); a failure fails the build:
 
 - **the client**: a package that imports Foundation, FoundationNetworking,
-  Combine and CoreGraphics builds and links against the bundle, autolinks
+  Combine, CoreGraphics and os (Logger, `os_log`, signposts,
+  OSAllocatedUnfairLock, with nothing declared) builds and links against
+  the bundle, autolinks
   Isomer's libraries and none of corelibs', and on wasm runs under WasmKit
   (with swift-testing beside it, and a C++ interop client);
 - **the threads target's**, in the threads SDK, under WasmKit 0.5.0 with

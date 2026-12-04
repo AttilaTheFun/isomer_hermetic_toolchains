@@ -241,14 +241,14 @@ DEPS=(
 # on wasm, whose stock SDK has none: Isomer's is a module that re-exports its
 # Foundation's URLSession, so code written for Linux's
 # `#if canImport(FoundationNetworking)` sees the one URLSession there as well.
-TARGETS=(Foundation FoundationNetworking CoreGraphics Combine IsomerFoundation)
+TARGETS=(Foundation FoundationNetworking CoreGraphics Combine OSLog os IsomerFoundation)
 # The helpers no client imports by name, folded into the archive a client
 # does autolink (below). CWasiThreadIdentity is Foundation's on wasm only; a
 # helper the build didn't make is skipped.
 FOLD_INTO_ESSENTIALS=(DequeModule InternalCollectionsUtilities OrderedCollections _RopeModule _FoundationCShims)
 FOLD_INTO_FOUNDATION=(IsomerFoundation IsomerDispatchTime CWasiThreadIdentity)
 # The archives every build must have made.
-REQUIRED_ARCHIVES=(Foundation FoundationNetworking FoundationEssentials IsomerFoundation IsomerDispatchTime CoreGraphics Combine
+REQUIRED_ARCHIVES=(Foundation FoundationNetworking FoundationEssentials IsomerFoundation IsomerDispatchTime CoreGraphics Combine OSLog os
     DequeModule InternalCollectionsUtilities OrderedCollections _RopeModule _FoundationCShims)
 # The -i18n variant: Foundation's dependency on IsomerFoundationInternationalization
 # (Package.swift's ISOMER_FOUNDATION_INTERNATIONALIZATION) builds it and
@@ -839,6 +839,7 @@ import Foundation
 import FoundationNetworking
 #endif
 import Combine
+import os
 
 let json = try JSONSerialization.data(withJSONObject: ["n": 1], options: [.sortedKeys])
 let subject = PassthroughSubject<Int, Never>()
@@ -851,6 +852,14 @@ print(String(reflecting: URLSession.self), URLSession(configuration: .default))
 let decoded = try JSONSerialization.jsonObject(with: Data(#"{"n":7}"#.utf8)) as! [String: Any]
 print("bridged", decoded["n"] as? Int ?? -1)
 _ = cancellable
+// `import os` with no dependency declared: Logger, os_log, signposts and
+// the lock, built, autolinked and run (to the disabled log, so the output
+// compared below is the program's alone).
+let counter = OSAllocatedUnfairLock(initialState: 1)
+counter.withLock { $0 += 1 }
+Logger(.disabled).debug("logger \(counter.withLock { $0 })")
+os_log("os_log %{public}d", log: .disabled, type: .debug, 2)
+_ = OSSignposter(logHandle: .disabled).withIntervalSignpost("check") { counter.withLock { $0 } }
 extension CGRect { var area: CGFloat { width * height } }
 EOF
 # What the client prints, where it can be run (wasm, under WasmKit): the
@@ -903,7 +912,7 @@ for arch in "${ARCHES[@]}"; do
         "FoundationEssentials $essentials; corelibs C $corelibs_c, corelibs FoundationNetworking.URLSession $corelibs_net," \
         "the stock _FoundationCollections $stock_collections"
     bad=""
-    for l in Foundation FoundationNetworking FoundationEssentials CoreGraphics Combine; do
+    for l in Foundation FoundationNetworking FoundationEssentials CoreGraphics Combine OSLog os; do
         [[ " $autolinks " == *" -l$l "* ]] || bad="$bad no -l$l autolinked;"
     done
     for l in CoreFoundation _FoundationCollections FoundationXML curl xml2 ssl crypto; do
