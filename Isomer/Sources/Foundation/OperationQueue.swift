@@ -21,6 +21,10 @@ open class OperationQueue: NSObject, @unchecked Sendable {
 
     open var name: String?
 
+    /// Whether this is the main queue (URLSession calls its delegate there
+    /// on the main actor).
+    var _isMain: Bool { isMain }
+
     /// `block` run soon, after the blocks added before it on the main queue.
     open func addOperation(_ block: @escaping @Sendable () -> Void) {
         if isMain {

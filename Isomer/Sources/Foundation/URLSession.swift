@@ -126,11 +126,18 @@ open class URLSession: @unchecked Sendable {
         var nextIdentifier = 1
         var invalidated = false
         var sessionDescription: String?
+        /// Kept until the session is invalidated, as Apple's keeps it.
+        var delegate: (any URLSessionDelegate)?
     }
 
     let sessionConfiguration: URLSessionConfiguration
     private let isShared: Bool
     private let state = Mutex(State())
+
+    /// Where the session's delegate is called: `OperationQueue.main` calls
+    /// it on the main actor; any other queue on the task's own work, one
+    /// call at a time (URLSessionDelegate.swift).
+    public let delegateQueue: OperationQueue
 
     private static let sharedSession = URLSession(configuration: .default, shared: true)
 
@@ -141,12 +148,28 @@ open class URLSession: @unchecked Sendable {
     public init(configuration: URLSessionConfiguration) {
         sessionConfiguration = configuration._copy()
         isShared = false
+        delegateQueue = OperationQueue()
+    }
+
+    /// A session that tells `delegate` what its tasks do, on `queue` (a
+    /// queue of its own when nil).
+    public init(
+        configuration: URLSessionConfiguration, delegate: (any URLSessionDelegate)?, delegateQueue queue: OperationQueue?
+    ) {
+        sessionConfiguration = configuration._copy()
+        isShared = false
+        delegateQueue = queue ?? OperationQueue()
+        state.withLock { $0.delegate = delegate }
     }
 
     private init(configuration: URLSessionConfiguration, shared: Bool) {
         sessionConfiguration = configuration
         isShared = shared
+        delegateQueue = OperationQueue()
     }
+
+    /// The session's delegate, until the session is invalidated.
+    open var delegate: (any URLSessionDelegate)? { state.withLock { $0.delegate } }
 
     /// A copy of the session's configuration: changing it changes nothing.
     open var configuration: URLSessionConfiguration { sessionConfiguration._copy() }
@@ -158,13 +181,16 @@ open class URLSession: @unchecked Sendable {
 
     // MARK: Invalidating
 
-    /// Lets the session's tasks finish and takes no more.
+    /// Lets the session's tasks finish and takes no more; then tells the
+    /// delegate it is invalid, and lets go of it.
     open func finishTasksAndInvalidate() {
         guard !isShared else { return }
         state.withLock { $0.invalidated = true }
+        reportInvalidIfDone()
     }
 
-    /// Cancels the session's tasks and takes no more.
+    /// Cancels the session's tasks and takes no more; then tells the
+    /// delegate it is invalid, and lets go of it.
     open func invalidateAndCancel() {
         guard !isShared else { return }
         let tasks = state.withLock { state in
@@ -172,6 +198,42 @@ open class URLSession: @unchecked Sendable {
             return Array(state.tasks.values)
         }
         for task in tasks { task.cancel() }
+        reportInvalidIfDone()
+    }
+
+    /// Once an invalidated session's tasks have all ended: its delegate told,
+    /// once, and let go.
+    private func reportInvalidIfDone() {
+        let delegate = state.withLock { state -> (any URLSessionDelegate)? in
+            guard state.invalidated, state.tasks.isEmpty else { return nil }
+            defer { state.delegate = nil }
+            return state.delegate
+        }
+        guard let delegate else { return }
+        _onDelegateQueueSoon { delegate.urlSession(self, didBecomeInvalidWithError: nil) }
+    }
+
+    // MARK: Calling the delegates
+
+    /// Runs `call` where the session's delegates are called, and returns
+    /// when it has: on the main actor when the delegate queue is the main
+    /// queue's, else here.
+    func _onDelegateQueue(_ call: @escaping @Sendable () -> Void) async {
+        if delegateQueue._isMain {
+            await MainActor.run(body: call)
+        } else {
+            call()
+        }
+    }
+
+    /// `_onDelegateQueue` from code that can't wait: on the main actor soon,
+    /// or here at once.
+    func _onDelegateQueueSoon(_ call: @escaping @Sendable () -> Void) {
+        if delegateQueue._isMain {
+            Task { @MainActor in call() }
+        } else {
+            call()
+        }
     }
 
     /// Isomer's sessions keep no caches, cookies or credentials to empty.
@@ -227,7 +289,7 @@ open class URLSession: @unchecked Sendable {
 
     /// The next task's identifier, the task kept until it completes.
     func _register<Kind: URLSessionTask>(_ make: (Int) -> Kind) -> Kind {
-        state.withLock { state in
+        let task = state.withLock { state in
             if state.invalidated {
                 // As Apple's Foundation does (it raises an exception).
                 fatalError("Task created in a session that has been invalidated")
@@ -238,10 +300,19 @@ open class URLSession: @unchecked Sendable {
             state.tasks[identifier] = task
             return task
         }
+        _created(task)
+        return task
+    }
+
+    /// Tells the delegate the session made `task`.
+    private func _created(_ task: URLSessionTask) {
+        guard let delegate = delegate as? any URLSessionTaskDelegate else { return }
+        _onDelegateQueueSoon { delegate.urlSession(self, didCreateTask: task) }
     }
 
     func _taskCompleted(_ task: URLSessionTask) {
         state.withLock { _ = $0.tasks.removeValue(forKey: task.taskIdentifier) }
+        reportInvalidIfDone()
     }
 
     // MARK: Data tasks
@@ -335,15 +406,17 @@ open class URLSession: @unchecked Sendable {
 
     // MARK: Making tasks
 
-    private func makeDataTask(
+    /// A data task; `channel` takes its response and body as they arrive
+    /// (`bytes(for:)`'s).
+    func makeDataTask(
         _ request: URLRequest, upload: _UploadBody?,
-        completionHandler: (@Sendable (Data?, URLResponse?, (any Error)?) -> Void)?
+        completionHandler: (@Sendable (Data?, URLResponse?, (any Error)?) -> Void)?, channel: _BodyChannel? = nil
     ) -> URLSessionDataTask {
         let request = withSessionDefaults(request)
         return _register { identifier in
             URLSessionDataTask(
                 session: self, identifier: identifier, request: request, upload: upload,
-                completionHandler: completionHandler)
+                completionHandler: completionHandler, channel: channel)
         }
     }
 
@@ -436,6 +509,35 @@ open class URLSession: @unchecked Sendable {
                 throw URLError(.cannotCreateFile, url: url, underlying: error)
             }
             return response
+        }
+    }
+
+    /// Loads `request` with its body to read as it arrives (a streaming data
+    /// task's): the response once its head has come, and the body. A file or
+    /// data URL's body is read whole, and read out in one part. Throws a
+    /// URLError; the body's `next()` throws what the transport does.
+    func _open(
+        _ request: URLRequest, upload: _UploadBody?, task: URLSessionTask
+    ) async throws -> (URLResponse, any HTTPTransportBody) {
+        guard let url = request.url else { throw URLError(.unsupportedURL, url: nil) }
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            let (transport, exchange) = try httpExchange(request, url: url, upload: upload, task: task)
+            let answer: (response: HTTPTransportResponse, body: any HTTPTransportBody)
+            do {
+                answer = try await transport.stream(exchange)
+            } catch {
+                throw Self.urlError(error, url: url)
+            }
+            do {
+                return (try Self.httpResponse(answer.response, url: url), answer.body)
+            } catch {
+                answer.body.cancel()
+                throw error
+            }
+        default:
+            let (data, response) = try await _load(request, upload: upload, task: task)
+            return (response, HTTPTransportWholeBody(data))
         }
     }
 
@@ -630,36 +732,52 @@ open class URLSession: @unchecked Sendable {
 // MARK: - async
 
 extension URLSession {
-    public func data(for request: URLRequest) async throws -> (Data, URLResponse) {
-        try await awaitData { makeDataTask(request, upload: nil, completionHandler: $0) }
+    // `delegate` is kept as the task's (`URLSessionTask.delegate`). What the
+    // task got goes to the caller, so of the delegate methods only the
+    // session's `didCreateTask` is called for it.
+
+    public func data(
+        for request: URLRequest, delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (Data, URLResponse) {
+        try await awaitData(delegate) { makeDataTask(request, upload: nil, completionHandler: $0) }
     }
 
-    public func data(from url: URL) async throws -> (Data, URLResponse) {
-        try await awaitData { makeDataTask(URLRequest(url: url), upload: nil, completionHandler: $0) }
+    public func data(
+        from url: URL, delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (Data, URLResponse) {
+        try await awaitData(delegate) { makeDataTask(URLRequest(url: url), upload: nil, completionHandler: $0) }
     }
 
-    public func upload(for request: URLRequest, from bodyData: Data) async throws -> (Data, URLResponse) {
-        try await awaitData { makeUploadTask(request, upload: .data(bodyData), completionHandler: $0) }
+    public func upload(
+        for request: URLRequest, from bodyData: Data, delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (Data, URLResponse) {
+        try await awaitData(delegate) { makeUploadTask(request, upload: .data(bodyData), completionHandler: $0) }
     }
 
-    public func upload(for request: URLRequest, fromFile fileURL: URL) async throws -> (Data, URLResponse) {
-        try await awaitData { makeUploadTask(request, upload: .file(fileURL), completionHandler: $0) }
+    public func upload(
+        for request: URLRequest, fromFile fileURL: URL, delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (Data, URLResponse) {
+        try await awaitData(delegate) { makeUploadTask(request, upload: .file(fileURL), completionHandler: $0) }
     }
 
     /// Downloads the body to a file in the temporary directory, which is
-    /// the caller's to move or remove. (Apple's has a `delegate` parameter
-    /// too, defaulted to nil; Isomer has no session delegates.)
-    public func download(for request: URLRequest) async throws -> (URL, URLResponse) {
-        try await awaitDownload(request)
+    /// the caller's to move or remove.
+    public func download(
+        for request: URLRequest, delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (URL, URLResponse) {
+        try await awaitDownload(request, delegate: delegate)
     }
 
-    public func download(from url: URL) async throws -> (URL, URLResponse) {
-        try await awaitDownload(URLRequest(url: url))
+    public func download(
+        from url: URL, delegate: (any URLSessionTaskDelegate)? = nil
+    ) async throws -> (URL, URLResponse) {
+        try await awaitDownload(URLRequest(url: url), delegate: delegate)
     }
 
     /// Runs the task `make` returns, handing it the completion handler, and
     /// returns what the handler got; cancelling the calling task cancels it.
     private func awaitData(
+        _ delegate: (any URLSessionTaskDelegate)?,
         _ make: (@escaping @Sendable (Data?, URLResponse?, (any Error)?) -> Void) -> URLSessionTask
     ) async throws -> (Data, URLResponse) {
         let result = _Rendezvous<(Data, URLResponse)>()
@@ -670,6 +788,7 @@ extension URLSession {
                 result.resolve(.failure(error ?? URLError(.unknown)))
             }
         }
+        task.delegate = delegate
         return try await withTaskCancellationHandler {
             task.resume()
             return try await result.value()
@@ -678,7 +797,9 @@ extension URLSession {
         }
     }
 
-    private func awaitDownload(_ request: URLRequest) async throws -> (URL, URLResponse) {
+    private func awaitDownload(
+        _ request: URLRequest, delegate: (any URLSessionTaskDelegate)?
+    ) async throws -> (URL, URLResponse) {
         let result = _Rendezvous<(URL, URLResponse)>()
         let task = makeDownloadTask(request, keepsFile: true) { location, response, error in
             if let location, let response, error == nil {
@@ -687,6 +808,7 @@ extension URLSession {
                 result.resolve(.failure(error ?? URLError(.unknown)))
             }
         }
+        task.delegate = delegate
         return try await withTaskCancellationHandler {
             task.resume()
             return try await result.value()
