@@ -66,6 +66,16 @@ public protocol HTTPTransport: Sendable {
     /// errors). The default sends and then writes the body; a transport
     /// that can stream to a file (Android's) does so instead.
     func download(_ request: HTTPTransportRequest, to file: URL) async throws -> HTTPTransportResponse
+
+    /// Sends `request` and returns the response once its head has come (its
+    /// `body` empty), with its body to read as it arrives: what
+    /// `URLSession.bytes(for:)` and a data delegate's `didReceive data` are
+    /// given, a part at a time (a stream of events, a long download).
+    /// Everything else is as `send`'s (redirects followed, content codings
+    /// undone, the same errors). The default sends, then hands over the body
+    /// in one part; a transport that can read it as it comes (a browser's
+    /// `fetch` and its `ReadableStream`) does so instead.
+    func stream(_ request: HTTPTransportRequest) async throws -> (response: HTTPTransportResponse, body: any HTTPTransportBody)
 }
 
 extension HTTPTransport {
@@ -74,6 +84,48 @@ extension HTTPTransport {
         try response.body.write(to: file)
         response.body = Data()
         return response
+    }
+
+    public func stream(_ request: HTTPTransportRequest) async throws -> (response: HTTPTransportResponse, body: any HTTPTransportBody) {
+        var response = try await send(request)
+        let body = HTTPTransportWholeBody(response.body)
+        response.body = Data()
+        return (response, body)
+    }
+}
+
+/// A response's body as it arrives (`HTTPTransport.stream`'s): read one
+/// part at a time, each as much as has come.
+public protocol HTTPTransportBody: AnyObject, Sendable {
+    /// The next part of the body (never empty), waiting for it to arrive;
+    /// nil once the body has ended. Throws a `NetworkTransportError` when the
+    /// exchange fails before the end (`.networkConnectionLost`, `.timedOut`).
+    /// Foundation asks for one part at a time.
+    func next() async throws -> Data?
+
+    /// Stops the exchange: the app wants no more of the body (it cancelled
+    /// the task, or stopped reading). Later calls to `next()` return nil.
+    func cancel()
+}
+
+/// A body already read whole, handed over in one part: what a transport
+/// that can only `send` streams.
+public final class HTTPTransportWholeBody: HTTPTransportBody {
+    private let rest: Mutex<Data?>
+
+    public init(_ body: Data) {
+        rest = Mutex(body.isEmpty ? nil : body)
+    }
+
+    public func next() async throws -> Data? {
+        rest.withLock { rest in
+            defer { rest = nil }
+            return rest
+        }
+    }
+
+    public func cancel() {
+        rest.withLock { $0 = nil }
     }
 }
 

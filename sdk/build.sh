@@ -1145,7 +1145,11 @@ EOF
         fi
         # A download task: its body written to a file through the transport's
         # `download` (here the default, `send` then the file), over a
-        # transport the client installs as a host does.
+        # transport the client installs as a host does. Then a body read as
+        # it arrives (the transport's `stream`, in parts): by line through
+        # `bytes(from:)`, and by a data delegate on the main queue, whose
+        # session then reports itself invalid; and `bytes(from:)` over a
+        # transport that can only `send` (the default `stream`, one part).
         DOWNLOAD="$WORK/download-client"
         rm -rf "$DOWNLOAD"; mkdir -p "$DOWNLOAD/Sources/DownloadClient"
         cat > "$DOWNLOAD/Package.swift" <<'EOF'
@@ -1180,6 +1184,65 @@ let (file, response) = try await URLSession.shared.download(from: URL(string: "h
 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
 print("download:", status, try String(contentsOf: file, encoding: .utf8))
 try FileManager.default.removeItem(at: file)
+
+final class Parts: HTTPTransportBody, @unchecked Sendable {
+    private var parts: [Data]
+    init(_ parts: [String]) { self.parts = parts.map { Data($0.utf8) } }
+    func next() async throws -> Data? { parts.isEmpty ? nil : parts.removeFirst() }
+    func cancel() { parts = [] }
+}
+
+struct Streaming: HTTPTransport {
+    func send(_ request: HTTPTransportRequest) async throws -> HTTPTransportResponse {
+        throw NetworkTransportError(.unknown, message: "streamed only")
+    }
+    func stream(_ request: HTTPTransportRequest) async throws -> (response: HTTPTransportResponse, body: any HTTPTransportBody) {
+        (HTTPTransportResponse(statusCode: 200, headerFields: [], body: Data(), url: request.url),
+         Parts(["data: a\n", "\ndata: b\r", "\n\nlast"]))
+    }
+}
+
+IsomerNetwork.http = Streaming()
+let events = URL(string: "https://isomer.dev/events")!
+let (bytes, head) = try await URLSession.shared.bytes(from: events)
+var lines: [String] = []
+for try await line in bytes.lines { lines.append(line) }
+print("lines:", (head as? HTTPURLResponse)?.statusCode ?? -1, lines.joined(separator: "|"))
+
+final class Collector: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    var events: [String] = []
+    var done: CheckedContinuation<Void, Never>?
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse
+    ) async -> URLSession.ResponseDisposition {
+        events.append("response")
+        return .allow
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        events.append("\(data.count)")
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+        events.append(error == nil ? "complete" : "failed")
+    }
+    func urlSession(_ session: URLSession, didBecomeInvalidWithError error: (any Error)?) {
+        events.append("invalid")
+        done?.resume()
+    }
+}
+let collector = Collector()
+let session = URLSession(configuration: .default, delegate: collector, delegateQueue: .main)
+await withCheckedContinuation { continuation in
+    collector.done = continuation
+    session.dataTask(with: events).resume()
+    session.finishTasksAndInvalidate()
+}
+print("delegate:", collector.events.joined(separator: " "))
+
+IsomerNetwork.http = Answering()
+let (whole, _) = try await URLSession.shared.bytes(from: URL(string: "https://isomer.dev/whole")!)
+var text = ""
+for try await character in whole.characters { text.append(character) }
+print("whole:", text)
 EOF
         env "$(swiftpm_env "$arch")" "$BIN/swift" build --build-system native --package-path "$DOWNLOAD" --scratch-path "$DOWNLOAD/.build" \
             --swift-sdks-path "$CHECK_SDKS" --swift-sdk "$(swift_sdk_of "$arch")" -c release
@@ -1194,6 +1257,10 @@ EOF
                 || bad="$bad the download client failed under WasmKit;"
             echo "A download task under WasmKit:"; printf '%s\n' "$output" | sed 's/^/  | /'
             [[ "$output" == *"download: 200 body of /a"* ]] || bad="$bad the download client printed otherwise;"
+            [[ "$output" == *"lines: 200 data: a|data: b|last"* ]] || bad="$bad bytes(from:).lines read otherwise;"
+            [[ "$output" == *"delegate: response 8 9 6 complete invalid"* ]] ||
+                bad="$bad the data delegate was told otherwise;"
+            [[ "$output" == *"whole: body of /whole"* ]] || bad="$bad bytes(from:) over send alone read otherwise;"
         fi
     fi
     [ -z "$bad" ] || { echo "FAIL ($TRIPLE):$bad" >&2; exit 1; }
