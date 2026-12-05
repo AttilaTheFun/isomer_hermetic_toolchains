@@ -96,10 +96,13 @@ Every SDK build checks its bundle before it is packed for release
   OSAllocatedUnfairLock, with nothing declared) builds and links against
   the bundle, autolinks
   Isomer's libraries and none of corelibs', and on wasm runs under WasmKit
-  (with swift-testing beside it, and a C++ interop client, whose C++
-  includes `<signal.h>`: every wasm toolset defines `_WASI_EMULATED_SIGNAL`
-  and links `-lwasi-emulated-signal`, the plain target's as the threads
-  target's);
+  (with swift-testing beside it, and a C++ interop client whose C++
+  throws and catches and includes `<signal.h>`, and whose Swift converts
+  `String` and `std.string` through the CxxStdlib overlay: every wasm
+  target's runtime is built here, `sdk-check build-threads-runtime
+  --triple`, with its C++ runtimes' WebAssembly exceptions and the
+  overlay, and every wasm toolset takes `-fwasm-exceptions`, `-lunwind`,
+  `_WASI_EMULATED_SIGNAL` and `-lwasi-emulated-signal`);
 - **the threads target's**, in the threads SDK, under WasmKit 0.5.0 with
   WASI Threads: the client and the C++ interop client, and `sdk-check
   threads-clients`: a TaskGroup of 64 tasks on a task executor over four

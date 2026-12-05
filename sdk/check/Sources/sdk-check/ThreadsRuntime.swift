@@ -38,7 +38,7 @@ import Foundation
 struct BuildThreadsRuntime: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "build-threads-runtime",
-        abstract: "Builds the wasm32-unknown-wasip1-threads runtime (sysroot with EH C++ runtimes, threads stdlib) from upstream's sources and sdk/patches."
+        abstract: "Builds a WASI target's runtime (sysroot with EH C++ runtimes, stdlib with the CxxStdlib overlay) from upstream's sources and sdk/patches: wasm32-unknown-wasip1-threads by default, or wasm32-unknown-wasip1 (--triple)."
     )
 
     @Option(help: "The release toolchain's usr/bin (swift, clang, llvm-*), the host compiler.")
@@ -56,9 +56,12 @@ struct BuildThreadsRuntime: ParsableCommand {
     @Option(help: "Parallel jobs (the machine's processors by default).")
     var jobs: Int = ProcessInfo.processInfo.activeProcessorCount
 
-    static let triple = "wasm32-unknown-wasip1-threads"
+    @Option(help: "The target: wasm32-unknown-wasip1-threads (the threads SDK's second target) or wasm32-unknown-wasip1 (the single-threaded target, its C++ runtimes with exceptions and its CxxStdlib overlay, in place of swift.org's).")
+    var triple = "wasm32-unknown-wasip1-threads"
+
+    var threads: Bool { triple.hasSuffix("-threads") }
     /// clang's name for it: the sysroot's multiarch directories.
-    static let clangTriple = "wasm32-wasip1-threads"
+    var clangTriple: String { threads ? "wasm32-wasip1-threads" : "wasm32-wasip1" }
 
     struct Source {
         var name: String
@@ -89,13 +92,16 @@ struct BuildThreadsRuntime: ParsableCommand {
         #if !os(Linux)
         throw CheckFailure("build-threads-runtime runs on Linux (a container), not on this machine")
         #else
+        guard ["wasm32-unknown-wasip1-threads", "wasm32-unknown-wasip1"].contains(triple) else {
+            throw CheckFailure("--triple: wasm32-unknown-wasip1-threads or wasm32-unknown-wasip1, not \(triple)")
+        }
         let fileManager = FileManager.default
         let work = URL(fileURLWithPath: work).standardizedFileURL.path
         let out = URL(fileURLWithPath: out).standardizedFileURL.path
         let patches = URL(fileURLWithPath: patches).standardizedFileURL.path
         try fileManager.createDirectory(atPath: work, withIntermediateDirectories: true)
         try fileManager.createDirectory(atPath: out, withIntermediateDirectories: true)
-        let package = "\(out)/\(Self.triple)"
+        let package = "\(out)/\(triple)"
 
         let swiftPatches = try patchFiles(in: "\(patches)/swift")
         let llvmPatches = try patchFiles(in: "\(patches)/llvm-project")
@@ -103,7 +109,7 @@ struct BuildThreadsRuntime: ParsableCommand {
         let toolchain = try runChecked("\(bin)/swift", ["--version"]).split(separator: "\n").first.map(String.init) ?? ""
 
         // What the build is made of: the same inputs, the same runtime.
-        var inputs = ["toolchain: \(toolchain)"] + Self.sources.map { "\($0.name) \($0.tag) \($0.commit)" }
+        var inputs = ["triple: \(triple)", "toolchain: \(toolchain)"] + Self.sources.map { "\($0.name) \($0.tag) \($0.commit)" }
         for patch in swiftPatches + llvmPatches {
             inputs.append("\(patch.dropFirst(patches.count + 1)) \(try sha256(of: patch))")
         }
@@ -149,9 +155,10 @@ struct BuildThreadsRuntime: ParsableCommand {
             try stream("/usr/bin/env", ["git", "-C", "\(sourceRoot)/llvm-project", "apply", patch])
         }
 
-        step("build", "the \(Self.clangTriple) sysroot and the \(Self.triple) stdlib (\(jobs) jobs)")
+        step("build", "the \(clangTriple) sysroot and the \(triple) stdlib (\(jobs) jobs)")
         let buildRoot = "\(work)/build"
-        let build = "\(buildRoot)/wasi-threads"
+        let subdir = threads ? "wasi-threads" : "wasi"
+        let build = "\(buildRoot)/\(subdir)"
         try? fileManager.removeItem(atPath: build)
         guard let cmake = which("cmake") else { throw CheckFailure("no cmake on PATH") }
         var environment = ProcessInfo.processInfo.environment
@@ -160,9 +167,10 @@ struct BuildThreadsRuntime: ParsableCommand {
         try stream("/usr/bin/env", [
             "python3", "utils/build-script",
             "--release", "--no-assertions", "--no-swift-stdlib-assertions",
-            "--build-subdir=wasi-threads",
+            "--build-subdir=\(subdir)",
             "--skip-build-cmark", "--skip-build-llvm", "--skip-build-swift", "--skip-early-swift-driver",
-            "--build-wasi-stdlib", "--build-wasi-threads-stdlib-only", "--skip-test-wasi-stdlib",
+            "--build-wasi-stdlib", "--skip-test-wasi-stdlib",
+        ] + (threads ? ["--build-wasi-threads-stdlib-only"] : ["--build-wasi-stdlib-only", "--wasi-exceptions"]) + [
             "--build-runtime-with-host-compiler",
             "--host-cc=\(bin)/clang", "--host-cxx=\(bin)/clang++",
             "--native-swift-tools-path=\(bin)", "--native-clang-tools-path=\(bin)", "--native-llvm-tools-path=\(bin)",
@@ -176,9 +184,9 @@ struct BuildThreadsRuntime: ParsableCommand {
         case "x86_64": host = "linux-x86_64"
         case let other: throw CheckFailure("no build-script host for \(other)")
         }
-        let stdlibBuild = "\(build)/wasithreadsstdlib-\(host)"
-        let sysroot = "\(build)/wasi-sysroot/\(Self.clangTriple)/sysroot"
-        let resourceDir = "\(build)/wasi-sysroot/\(Self.clangTriple)/resource-dir"
+        let stdlibBuild = "\(build)/\(threads ? "wasithreadsstdlib" : "wasistdlib")-\(host)"
+        let sysroot = "\(build)/wasi-sysroot/\(clangTriple)/sysroot"
+        let resourceDir = "\(build)/wasi-sysroot/\(clangTriple)/resource-dir"
         for path in [stdlibBuild, sysroot, resourceDir] where !fileManager.fileExists(atPath: path) {
             throw CheckFailure("the build made no \(path)")
         }
@@ -226,7 +234,7 @@ struct BuildThreadsRuntime: ParsableCommand {
         for extra in ["lib/swift", "include", "bin", "share"] {
             try? fileManager.removeItem(atPath: "\(usr)/\(extra)")
         }
-        // The threads triple's libc++abi throws through libunwind, so a Swift
+        // The C++ runtimes' libc++abi throws through libunwind, so a Swift
         // program (whose runtime links libc++abi through -lstdc++) needs
         // -lunwind too. swiftc reads the static resources' link arguments from
         // this file (one source for both triples); a build system that links
@@ -239,17 +247,21 @@ struct BuildThreadsRuntime: ParsableCommand {
             try lines.joined(separator: "\n").write(toFile: lnk, atomically: true, encoding: .utf8)
         }
         var info = [
-            "\(Self.triple) runtime for Swift 6.4.2 (Isomer's threads SDK: sdk-check build-threads-runtime)",
+            "\(triple) runtime for Swift 6.4.2 (Isomer's Swift SDKs: sdk-check build-threads-runtime --triple \(triple))",
             "built on \(host) by \(toolchain)",
             "",
             "sources:",
         ] + Self.sources.map { "  \($0.name) \($0.url) \($0.tag) \($0.commit)" }
         info += ["", "patches (sha256):"] + inputs.filter { $0.hasPrefix("swift/") || $0.hasPrefix("llvm-project/") }.map { "  \($0)" }
-        info += [
+        info += threads ? [
             "",
-            "flags: C/C++ for \(Self.clangTriple): -matomics -mbulk-memory -mthread-model posix -pthread",
+            "flags: C/C++ for \(clangTriple): -matomics -mbulk-memory -mthread-model posix -pthread",
             "  -ftls-model=local-exec -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false;",
             "  link: -lunwind, --import-memory --export-memory --shared-memory --max-memory=N",
+        ] : [
+            "",
+            "flags: C/C++ runtimes for \(clangTriple): -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false;",
+            "  link: -lunwind",
         ]
         try (info.joined(separator: "\n") + "\n").write(toFile: "\(package)/BUILD-INFO.txt", atomically: true, encoding: .utf8)
 
@@ -263,7 +275,7 @@ struct BuildThreadsRuntime: ParsableCommand {
     /// (WasmKit and the standard proposal take only try_table and throw_ref).
     func checkPackage(_ package: String) throws {
         step("runtime check", package)
-        let libdir = "\(package)/WASI.sdk/lib/\(Self.clangTriple)"
+        let libdir = "\(package)/WASI.sdk/lib/\(clangTriple)"
         var problems: [String] = []
         let objects = try FileManager.default.subpathsOfDirectory(atPath: package)
             .filter { $0.hasSuffix(".a") || $0.hasSuffix(".o") }.map { "\(package)/\($0)" }
@@ -272,7 +284,7 @@ struct BuildThreadsRuntime: ParsableCommand {
         if !formats.isEmpty { problems.append("not wasm: \(formats.joined(separator: "; "))") }
         print("\(objects.count) archives and objects, \(formats.isEmpty ? "all wasm" : "\(formats.count) not wasm")")
         let required = [
-            "libc++abi.a": ["__cxa_throw", "__gxx_personality_wasm0", "__cxa_thread_atexit"],
+            "libc++abi.a": ["__cxa_throw", "__gxx_personality_wasm0"] + (threads ? ["__cxa_thread_atexit"] : []),
             "libunwind.a": ["_Unwind_CallPersonality", "_Unwind_RaiseException"],
         ]
         for (library, symbols) in required.sorted(by: { $0.key < $1.key }) {
@@ -283,7 +295,10 @@ struct BuildThreadsRuntime: ParsableCommand {
         }
         let configSite = "\(package)/WASI.sdk/include/c++/v1/__config_site"
         let config = (try? String(contentsOfFile: configSite, encoding: .utf8)) ?? ""
-        for line in ["#define _LIBCPP_HAS_THREADS 1", "#define _LIBCPP_HAS_THREAD_API_PTHREAD 1", "#define _LIBCPP_ABI_NAMESPACE __2"]
+        let configLines = threads
+            ? ["#define _LIBCPP_HAS_THREADS 1", "#define _LIBCPP_HAS_THREAD_API_PTHREAD 1", "#define _LIBCPP_ABI_NAMESPACE __2"]
+            : ["#define _LIBCPP_ABI_NAMESPACE __2"]
+        for line in configLines
         where !config.contains(line) {
             problems.append("\(configSite) has no `\(line)`")
         }
@@ -302,7 +317,7 @@ struct BuildThreadsRuntime: ParsableCommand {
         if exnref == 0 { problems.append("no try_table or throw_ref in the C++ runtimes: built without exceptions?") }
         let lnk = (try? String(contentsOfFile: "\(package)/swift.xctoolchain/usr/lib/swift_static/wasi/static-executable-args.lnk", encoding: .utf8)) ?? ""
         if !lnk.split(separator: "\n").contains("-lunwind") { problems.append("static-executable-args.lnk has no -lunwind") }
-        try report("threads runtime", Self.triple, problems: problems)
+        try report(threads ? "threads runtime" : "runtime", triple, problems: problems)
     }
 
     func patchFiles(in directory: String) throws -> [String] {
