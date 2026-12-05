@@ -95,7 +95,7 @@ umask 022
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 
-usage() { echo "usage: sdk/build.sh <android|android-aarch64|android-x86_64|android-armv7|wasm>[-i18n]|wasm-threads [--out=DIR] [--work=DIR]" >&2; exit 2; }
+usage() { echo "usage: sdk/build.sh <android|android-aarch64|android-x86_64|android-armv7|wasm|wasm-exceptions>[-i18n]|wasm-threads [--out=DIR] [--work=DIR]" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 TARGET=$1; shift
 # The variant: -i18n, FoundationInternationalization in Foundation.
@@ -106,6 +106,18 @@ case "$TARGET" in *-i18n) I18N=1; TARGET="${TARGET%-i18n}" ;; esac
 THREADS=0
 [ "$TARGET" != wasm-threads ] || THREADS=1
 [ $I18N = 0 ] || [ $THREADS = 0 ] || { echo "no -i18n threads SDK: ICU isn't built for wasm32-unknown-wasip1-threads" >&2; exit 2; }
+# C++ exceptions on wasm32-unknown-wasip1: its runtime built here, its C++
+# runtimes and every module that links them taking WebAssembly exceptions
+# (the exnref proposal), with the CxxStdlib overlay. The wasm-exceptions
+# SDKs (and the threads SDK, whose threads target has them anyway) have them;
+# the plain wasm SDKs keep swift.org's runtime, without them, so that their
+# programs run on browsers before WebAssembly's exceptions (Chrome 137,
+# Firefox 131, Safari 18.4).
+EXCEPTIONS=0
+case "$TARGET" in
+    wasm-exceptions) EXCEPTIONS=1; TARGET=wasm ;;
+    wasm-threads) EXCEPTIONS=1 ;;
+esac
 OUT="$REPO/.build/isomer-sdk/out"
 WORK="$REPO/.build/isomer-sdk/work"
 for arg in "$@"; do
@@ -157,7 +169,11 @@ esac
 # download is), or with -i18n after the platform. rules_swift finds the
 # bundle inside by its one .artifactbundle directory, whatever the archive's
 # name, so the directory keeps swift.org's.
-if [ $I18N = 1 ]; then
+if [ $EXCEPTIONS = 1 ] && [ $THREADS = 0 ] && [ $I18N = 1 ]; then
+    ARCHIVE_NAME="${BUNDLE%.artifactbundle}-exceptions-i18n.artifactbundle.tar.gz"
+elif [ $EXCEPTIONS = 1 ] && [ $THREADS = 0 ]; then
+    ARCHIVE_NAME="${BUNDLE%.artifactbundle}-exceptions.artifactbundle.tar.gz"
+elif [ $I18N = 1 ]; then
     ARCHIVE_NAME="${BUNDLE%.artifactbundle}-i18n.artifactbundle.tar.gz"
 elif [ $THREADS = 1 ]; then
     ARCHIVE_NAME="${BUNDLE%.artifactbundle}-threads.artifactbundle.tar.gz"
@@ -398,7 +414,7 @@ if [ $THREADS = 1 ]; then
     "$SDK_CHECK" build-threads-runtime --bin "$BIN" --patches "$REPO/sdk/patches" \
         --work "$WORK/threads-runtime" --out "$WORK/threads-runtime/out"
 fi
-if [ "$PLATFORM" = wasi ]; then
+if [ "$PLATFORM" = wasi ] && [ $EXCEPTIONS = 1 ]; then
     # The single-threaded target's runtime the same way, laid over swift.org's
     # (below): its C++ runtimes with WebAssembly exceptions and its stdlib
     # with the CxxStdlib overlay, neither of which swift.org's has.
@@ -629,7 +645,7 @@ done
 # The threads target's two maps are the same files as the stock target's and
 # take the same patch at its own paths; the runtime's build put its
 # libswiftCxx.a in place.
-if [ "$PLATFORM" = wasi ]; then
+if [ "$PLATFORM" = wasi ] && [ $EXCEPTIONS = 1 ]; then
     # The single-threaded target's runtime, built above, laid over swift.org's:
     # its sysroot (wasi-libc, and libunwind, libc++abi and libc++ with
     # WebAssembly exceptions), its static stdlib (the same sources and
@@ -693,6 +709,51 @@ JSON
         [ -d "$static/wasi/CxxStdlib.swiftmodule" ] || [ -f "$static/wasi/CxxStdlib.swiftmodule" ] ||
             { echo "the $arch runtime has no CxxStdlib.swiftmodule" >&2; exit 1; }
         echo "  in: the C++ interop module maps, libswiftCxx.a and the CxxStdlib overlay ($arch)"
+    done
+fi
+if [ "$PLATFORM" = wasi ] && [ $EXCEPTIONS = 0 ]; then
+    # swift.org's runtime for wasm32-unknown-wasip1, without exceptions: its
+    # C++ interop fixed (the wasi-libc module map's cycle with libc++'s,
+    # csignal kept off WASI) by the patch, and libswiftCxx.a put beside the
+    # static stdlib. Its toolset takes emulated signals, as every wasm
+    # target's does: wasi-libc's <signal.h> is an #error without
+    # _WASI_EMULATED_SIGNAL, so C and C++ that include it (<csignal>) build
+    # with no flag of their own, and the link takes wasi-libc's signal() and
+    # raise() (within the instance; no process signals).
+    patch -d "$PRUNED" -p1 --forward --no-backup-if-mismatch < "$REPO/sdk/patches/wasm-cxx-interop.patch"
+    cat > "$PRUNED/$BUNDLE/swift-$SWIFT_VERSION-RELEASE_wasm/wasm32-unknown-wasip1/toolset.json" <<'JSON'
+{
+  "cCompiler" : {
+    "extraCLIOptions" : [
+      "-D_WASI_EMULATED_SIGNAL"
+    ]
+  },
+  "cxxCompiler" : {
+    "extraCLIOptions" : [
+      "-D_WASI_EMULATED_SIGNAL"
+    ]
+  },
+  "linker" : {
+    "extraCLIOptions" : [
+      "-lwasi-emulated-signal"
+    ]
+  },
+  "rootPath" : "swift.xctoolchain/usr/bin",
+  "schemaVersion" : "1.0",
+  "swiftCompiler" : {
+    "extraCLIOptions" : [
+      "-static-stdlib"
+    ]
+  }
+}
+JSON
+    echo "  in: the stock target's toolset with emulated signals"
+    for arch in "${ARCHES[@]}"; do
+        SWIFT_LIB="$PRUNED/$BUNDLE/$(static_rel_of "$arch")"
+        DYNAMIC="${SWIFT_LIB%/swift_static}/swift/$PLATFORM"
+        [ -f "$DYNAMIC/libswiftCxx.a" ] || { echo "the stock SDK has no libswiftCxx.a in $DYNAMIC" >&2; exit 1; }
+        cp "$DYNAMIC/libswiftCxx.a" "$SWIFT_LIB/$PLATFORM/"
+        echo "  in: libswiftCxx.a and the C++ interop module maps ($arch)"
     done
 fi
 
@@ -1114,15 +1175,22 @@ std::string tiny::greeting(const char *name) { return std::string("hello, ") + n
 // <signal.h> builds with the toolset's _WASI_EMULATED_SIGNAL, and signal()
 // links (wasi-libc's emulation).
 int tiny::signalsWork() { return signal(SIGUSR1, SIG_IGN) == SIG_ERR ? 0 : 1; }
-// A throw caught within C++: the runtimes' WebAssembly exceptions
-// (libc++abi, libunwind) and the toolset's -fwasm-exceptions.
+EOF
+        # With exceptions: a throw caught within C++ (the runtimes' WebAssembly
+        # exceptions, libc++abi and libunwind, and the toolset's
+        # -fwasm-exceptions). Without, C++ that throws doesn't build.
+        if [ $EXCEPTIONS = 1 ]; then cat >> "$CXX/Sources/Tiny/Tiny.cpp" <<'EOF'
 int tiny::caught() {
     try { throw std::runtime_error("thrown"); }
     catch (const std::exception &error) { return std::string(error.what()) == "thrown" ? 1 : 2; }
     return 0;
 }
 EOF
-        cat > "$CXX/Sources/CxxClient/main.swift" <<'EOF'
+        else cat >> "$CXX/Sources/Tiny/Tiny.cpp" <<'EOF'
+int tiny::caught() { return 1; }
+EOF
+        fi
+        if [ $EXCEPTIONS = 1 ]; then cat > "$CXX/Sources/CxxClient/main.swift" <<'EOF'
 import CxxStdlib
 import Foundation
 import Tiny
@@ -1133,6 +1201,19 @@ let back = std.string("round trip")
 print("cxx:", tiny.twice(21), greeting.size(), URL(string: "https://isomer.dev/a")?.host ?? "-", "signals", tiny.signalsWork(),
       "caught", tiny.caught(), "string", String(greeting), String(back))
 EOF
+        CXX_EXPECTED="cxx: 42 11 isomer.dev signals 1 caught 1 string hello, wasm round trip"
+        else cat > "$CXX/Sources/CxxClient/main.swift" <<'EOF'
+import CxxStdlib
+import Foundation
+import Tiny
+
+// swift.org's runtime has no CxxStdlib Swift overlay (no String <-> std.string),
+// and c_str()'s pointer into the string isn't imported: its size stands for it.
+let greeting = tiny.greeting("wasm")
+print("cxx:", tiny.twice(21), greeting.size(), URL(string: "https://isomer.dev/a")?.host ?? "-", "signals", tiny.signalsWork())
+EOF
+        CXX_EXPECTED="cxx: 42 11 isomer.dev signals 1"
+        fi
         env "$(swiftpm_env "$arch")" "$BIN/swift" build --build-system native --package-path "$CXX" --scratch-path "$CXX/.build" \
             --swift-sdks-path "$CHECK_SDKS" --swift-sdk "$(swift_sdk_of "$arch")" -c release
         CXX_BIN="$(find "$CXX/.build" -name CxxClient.wasm -type f -path "*/release/*" -print -quit)"
@@ -1140,7 +1221,7 @@ EOF
         else
             output="$("${RUN_WASM[@]}" "$CXX_BIN" 2>&1)" || bad="$bad the C++ interop client failed under WasmKit;"
             echo "C++ interop under WasmKit:"; printf '%s\n' "$output" | sed 's/^/  | /'
-            [[ "$output" == *"cxx: 42 11 isomer.dev signals 1 caught 1 string hello, wasm round trip"* ]] ||
+            [[ "$output" == *"$CXX_EXPECTED"* ]] ||
                 bad="$bad the C++ interop client printed otherwise;"
         fi
         # A download task: its body written to a file through the transport's

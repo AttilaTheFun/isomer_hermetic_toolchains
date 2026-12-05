@@ -13,7 +13,25 @@ to an `isomer-*` branch.
 | Android, -i18n | `swift-6.4.2-RELEASE_android-i18n.artifactbundle.tar.gz` | API 23 (aarch64, x86_64, armv7) |
 | WebAssembly, plain | `swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz` | wasm32-unknown-wasip1 |
 | WebAssembly, -i18n | `swift-6.4.2-RELEASE_wasm-i18n.artifactbundle.tar.gz` | wasm32-unknown-wasip1 |
+| WebAssembly with C++ exceptions, plain | `swift-6.4.2-RELEASE_wasm-exceptions.artifactbundle.tar.gz` | wasm32-unknown-wasip1, engines with WebAssembly exceptions |
+| WebAssembly with C++ exceptions, -i18n | `swift-6.4.2-RELEASE_wasm-exceptions-i18n.artifactbundle.tar.gz` | wasm32-unknown-wasip1, engines with WebAssembly exceptions |
 | WebAssembly threads, plain | `swift-6.4.2-RELEASE_wasm-threads.artifactbundle.tar.gz` | wasm32-unknown-wasip1-threads (and wasm32-unknown-wasip1) |
+
+## C++ exceptions on WebAssembly
+
+The plain and -i18n WebAssembly SDKs keep swift.org's wasm32-unknown-wasip1
+runtime: no C++ exceptions, so their programs run on every engine, browsers
+from before WebAssembly's exceptions among them. The wasm-exceptions SDKs
+(`sdk/build.sh wasm-exceptions[-i18n]`) build that target's runtime here, as
+the threads SDK's is (`sdk-check build-threads-runtime --triple
+wasm32-unknown-wasip1`): libc++, libc++abi and libunwind with WebAssembly
+exceptions (the standard exnref proposal), and the C++ standard library's
+Swift overlay (`String` ↔ `std.string`). Their toolsets pass
+`-fwasm-exceptions` and `-lunwind`. Because the Swift runtime links libc++,
+every module built with them has exception instructions, and runs on engines
+with WebAssembly's exceptions: WasmKit 0.5.0, Chrome and Edge 137+, Firefox
+131+, Safari 18.4+. The threads SDK has them too (its threads target needs
+them), on both its targets.
 
 ## The threads SDK
 
