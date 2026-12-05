@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sdk: [android, android-i18n, wasm, wasm-i18n, wasm-threads]
+        sdk: [android, android-i18n, wasm, wasm-i18n, wasm-exceptions, wasm-exceptions-i18n, wasm-threads]
     runs-on: ubuntu-24.04-arm
     # The image the builds were checked in (Swift's libraries, unzip, git):
     # ghcr.io/attilathefun/visor-agent:0.41.2.

@@ -210,6 +210,8 @@ struct Draft: ParsableCommand {
             "",
             "The WebAssembly threads SDK (`…_wasm-threads`, plain: no ICU) targets wasm32-unknown-wasip1-threads: Swift's Concurrency on guest threads (swiftlang/swift#92018 on 6.4.2), C++ exceptions (the standard exnref proposal) in its libc++, and shared memory; its bundle also has the plain SDK's wasm32-unknown-wasip1 target. Its programs run on engines with WASI Threads and exception handling (WasmKit 0.5.0).",
             "",
+            "The plain and -i18n WebAssembly SDKs have no C++ exceptions, so their programs run on every engine. The WebAssembly SDKs with C++ exceptions (`…_wasm-exceptions`, `…_wasm-exceptions-i18n`) have them on wasm32-unknown-wasip1, with the CxxStdlib overlay; every module built with them needs an engine with WebAssembly's exceptions (WasmKit 0.5.0, Chrome and Edge 137+, Firefox 131+, Safari 18.4+).",
+            "",
             "## Checks",
             "",
             "Every SDK, in its build (sdk/build.sh, sdk/check): a client package built and linked against it; `autolink` (every module's importers autolink its library), `pairing` (each module's binary interface and archive from one build) and `undefined` (every archive's symbols resolve at the SDK's minimum) for each architecture.",
