@@ -926,6 +926,8 @@ let dispatched: String = await withCheckedContinuation { done in
         let semaphore = DispatchSemaphore(value: 1)
         let took = semaphore.wait(timeout: .now()) == .success
         let again = semaphore.wait(timeout: .now() + .milliseconds(1)) == .success
+        // (Back to its starting value: libdispatch traps on one freed below it.)
+        semaphore.signal()
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20)) {
             steps.list.append("after")
             done.resume(returning: "dispatch \(steps.list.joined(separator: " ")) \(took) \(again)")
