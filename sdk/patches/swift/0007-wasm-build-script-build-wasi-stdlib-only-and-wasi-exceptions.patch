@@ -1,0 +1,113 @@
+From 7adb48201397670abcc085171b0a909b0829f39a Mon Sep 17 00:00:00 2001
+From: "logan-shire-agent[bot]"
+ <344224964+logan-shire-agent[bot]@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 06:38:53 +0000
+Subject: [PATCH] [wasm] build-script: --build-wasi-stdlib-only and
+ --wasi-exceptions
+
+The wasm32-wasip1 counterpart of --build-wasi-threads-stdlib-only: the
+WASI sysroot and the wasm32-wasip1 stdlib alone, without the threads
+stdlib or the Swift SDK. And --wasi-exceptions, which builds the
+wasm32-wasip1 C++ runtimes (libunwind, libc++abi, libc++) with
+WebAssembly exception handling, as the threads triple's are, for an SDK
+whose C++ throws without threads.
+---
+ utils/build_swift/build_swift/driver_arguments.py     | 11 +++++++++++
+ utils/build_swift/tests/expected_options.py           |  6 ++++++
+ .../swift_build_support/products/wasistdlib.py        |  3 ++-
+ .../swift_build_support/products/wasiswiftsdk.py      |  3 ++-
+ .../swift_build_support/products/wasisysroot.py       |  4 +++-
+ 5 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/utils/build_swift/build_swift/driver_arguments.py b/utils/build_swift/build_swift/driver_arguments.py
+index cca6a89..569ebbc 100644
+--- a/utils/build_swift/build_swift/driver_arguments.py
++++ b/utils/build_swift/build_swift/driver_arguments.py
+@@ -865,6 +865,17 @@ def create_argument_parser():
+                 'wasm32-wasip1-threads stdlib alone: not the wasm32-wasip1 '
+                 'stdlib nor the Swift SDK (corelibs Foundation, XCTest, '
+                 'swift-testing)')
++    option(['--build-wasi-stdlib-only'],
++           toggle_true('build_wasi_stdlib_only'),
++           help='with --build-wasi-stdlib, build the WASI sysroot and the '
++                'wasm32-wasip1 stdlib alone: not the wasm32-wasip1-threads '
++                'stdlib nor the Swift SDK (corelibs Foundation, XCTest, '
++                'swift-testing)')
++    option(['--wasi-exceptions'],
++           toggle_true('wasi_exceptions'),
++           help='build the wasm32-wasip1 C++ runtimes (libunwind, libc++abi, '
++                'libc++) with WebAssembly exception handling, as the '
++                'wasm32-wasip1-threads ones are')
+     option(['--wasmkit'], toggle_true('build_wasmkit'),
+            help='build WasmKit')
+     option(['--install-wasmkit'], toggle_true('install_wasmkit'),
+diff --git a/utils/build_swift/tests/expected_options.py b/utils/build_swift/tests/expected_options.py
+index 5e73f47..10653c5 100644
+--- a/utils/build_swift/tests/expected_options.py
++++ b/utils/build_swift/tests/expected_options.py
+@@ -142,6 +142,8 @@ EXPECTED_DEFAULTS = {
+     'build_xctest': False,
+     'build_wasistdlib': False,
+     'build_wasi_threads_stdlib_only': False,
++    'build_wasi_stdlib_only': False,
++    'wasi_exceptions': False,
+     'build_wasmkit': False,
+     'cmake_c_launcher': None,
+     'cmake_cxx_launcher': None,
+@@ -611,6 +613,10 @@ EXPECTED_OPTIONS = [
+     SetTrueOption('--build-wasi-stdlib', dest='build_wasistdlib'),
+     SetTrueOption('--build-wasi-threads-stdlib-only',
+                   dest='build_wasi_threads_stdlib_only'),
++    SetTrueOption('--build-wasi-stdlib-only',
++                  dest='build_wasi_stdlib_only'),
++    SetTrueOption('--wasi-exceptions',
++                  dest='wasi_exceptions'),
+     SetTrueOption('--wasmkit', dest='build_wasmkit'),
+     SetTrueOption('--build-stdlib-docs'),
+     SetTrueOption('--preview-stdlib-docs'),
+diff --git a/utils/swift_build_support/swift_build_support/products/wasistdlib.py b/utils/swift_build_support/swift_build_support/products/wasistdlib.py
+index 8864fec..53cb5f0 100644
+--- a/utils/swift_build_support/swift_build_support/products/wasistdlib.py
++++ b/utils/swift_build_support/swift_build_support/products/wasistdlib.py
+@@ -291,7 +291,8 @@ class WASIStdlib(cmake_product.CMakeProduct):
+ 
+ class WASIThreadsStdlib(WASIStdlib):
+     def should_build(self, host_target):
+-        return self.args.build_wasistdlib
++        return self.args.build_wasistdlib and \
++            not self.args.build_wasi_stdlib_only
+ 
+     def should_test(self, host_target):
+         return self.should_build(host_target) and self.args.test_wasistdlib
+diff --git a/utils/swift_build_support/swift_build_support/products/wasiswiftsdk.py b/utils/swift_build_support/swift_build_support/products/wasiswiftsdk.py
+index 1d5a251..28a5dfa 100644
+--- a/utils/swift_build_support/swift_build_support/products/wasiswiftsdk.py
++++ b/utils/swift_build_support/swift_build_support/products/wasiswiftsdk.py
+@@ -34,7 +34,8 @@ class WASISwiftSDK(product.Product):
+ 
+     def should_build(self, host_target):
+         return self.args.build_wasistdlib and \
+-            not self.args.build_wasi_threads_stdlib_only
++            not self.args.build_wasi_threads_stdlib_only and \
++            not self.args.build_wasi_stdlib_only
+ 
+     def should_test(self, host_target):
+         return False
+diff --git a/utils/swift_build_support/swift_build_support/products/wasisysroot.py b/utils/swift_build_support/swift_build_support/products/wasisysroot.py
+index 5be12b1..9c82602 100644
+--- a/utils/swift_build_support/swift_build_support/products/wasisysroot.py
++++ b/utils/swift_build_support/swift_build_support/products/wasisysroot.py
+@@ -116,7 +116,9 @@ class WASISysroot(product.Product):
+         # default, which engines such as WasmKit don't take, so ask for the
+         # standard ones. Only the runtimes are built so; compiler-rt and
+         # wasi-libc keep the flags above.
+-        enable_exceptions = enable_wasi_threads
++        # And the single-threaded triple's with --wasi-exceptions (an SDK
++        # whose C++ throws, without threads).
++        enable_exceptions = enable_wasi_threads or self.args.wasi_exceptions
+         runtimes_c_flags = list(c_flags)
+         runtimes_cxx_flags = list(cxx_flags)
+         if enable_exceptions:
+-- 
+2.43.0
+
