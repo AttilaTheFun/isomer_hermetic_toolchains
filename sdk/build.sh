@@ -257,6 +257,12 @@ REQUIRED_ARCHIVES=(Foundation FoundationNetworking FoundationEssentials IsomerFo
 # asks its clients for the SDK's ICU, _FoundationICU (Package.swift's
 # ISOMER_SWIFT_SDK block).
 [ $I18N = 0 ] || REQUIRED_ARCHIVES+=(FoundationInternationalization IsomerFoundationInternationalization)
+# On wasm, whose stock SDK has no libdispatch, Isomer's Dispatch
+# (Package.swift's ISOMER_DISPATCH): Foundation depends on it there and
+# re-exports it, as Apple's Foundation does Dispatch. Its own archive, which
+# `import Dispatch` alone autolinks.
+DISPATCH=0
+if [ "$PLATFORM" = wasi ]; then DISPATCH=1; REQUIRED_ARCHIVES+=(Dispatch); fi
 
 # Corelibs' Foundation in the stock SDK: its Swift modules, its archives and
 # what they alone link (CoreFoundation and its shims; on Android curl,
@@ -746,7 +752,7 @@ for arch in "${ARCHES[@]}"; do
     rm -rf "$SCRATCH"
     for target in "${TARGETS[@]}"; do
         echo "-- $target"
-        ISOMER_SWIFT_SDK=1 ISOMER_FOUNDATION_INTERNATIONALIZATION=$I18N SWIFTCI_USE_LOCAL_DEPS="$WORK/deps" \
+        ISOMER_SWIFT_SDK=1 ISOMER_FOUNDATION_INTERNATIONALIZATION=$I18N ISOMER_DISPATCH=$DISPATCH SWIFTCI_USE_LOCAL_DEPS="$WORK/deps" \
             env "$(swiftpm_env "$arch")" "$BIN/swift" build --build-system native \
             --package-path "$PACKAGE" --scratch-path "$SCRATCH" \
             --swift-sdks-path "$BUILD_SDKS" --swift-sdk "$(swift_sdk_of "$arch")" --static-swift-stdlib \
@@ -886,6 +892,7 @@ import FoundationNetworking
 #endif
 import Combine
 import os
+import Dispatch
 
 let json = try JSONSerialization.data(withJSONObject: ["n": 1], options: [.sortedKeys])
 let subject = PassthroughSubject<Int, Never>()
@@ -906,14 +913,35 @@ counter.withLock { $0 += 1 }
 Logger(.disabled).debug("logger \(counter.withLock { $0 })")
 os_log("os_log %{public}d", log: .disabled, type: .debug, 2)
 _ = OSSignposter(logHandle: .disabled).withIntervalSignpost("check") { counter.withLock { $0 } }
+// Dispatch, as an app uses it: Android's libdispatch, wasm's Isomer's over
+// the event loop (a serial queue's items in order, a group's notify, a
+// semaphore that waits with a timeout, the main queue after a delay).
+final class Steps: @unchecked Sendable { var list: [String] = [] }
+let dispatched: String = await withCheckedContinuation { done in
+    let steps = Steps()
+    let serial = DispatchQueue(label: "check.serial")
+    let group = DispatchGroup()
+    for n in 1...3 { serial.async(group: group) { steps.list.append("s\(n)") } }
+    group.notify(queue: .main) {
+        let semaphore = DispatchSemaphore(value: 1)
+        let took = semaphore.wait(timeout: .now()) == .success
+        let again = semaphore.wait(timeout: .now() + .milliseconds(1)) == .success
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(20)) {
+            steps.list.append("after")
+            done.resume(returning: "dispatch \(steps.list.joined(separator: " ")) \(took) \(again)")
+        }
+    }
+}
+print(dispatched)
 extension CGRect { var area: CGFloat { width * height } }
 EOF
 # What the client prints, where it can be run (wasm, under WasmKit): the
-# first two lines (the third is URLSession's description), the fourth, and
-# with -i18n the two after it.
+# first two lines (the third is URLSession's description), the fourth, the
+# fifth (Dispatch's), and with -i18n the two after it.
 EXPECTED_OUTPUT='03.00
 {"n":1} 6.0'
 EXPECTED_BRIDGED='bridged 7'
+EXPECTED_DISPATCH='dispatch s1 s2 s3 after true false'
 EXPECTED_I18N_OUTPUT=""
 # The -i18n variant's client also formats a date and a number in other
 # locales, through `import Foundation` alone: FoundationInternationalization
@@ -977,7 +1005,8 @@ for arch in "${ARCHES[@]}"; do
         # swift-foundation's CMake build makes the stock SDK's
         # FoundationEssentials ask for them (Package.swift's ISOMER_SWIFT_SDK
         # does the same here), and the program runs.
-        for l in wasi-emulated-getpid wasi-emulated-signal wasi-emulated-mman; do
+        # Isomer's Dispatch, autolinked by `import Dispatch`.
+        for l in wasi-emulated-getpid wasi-emulated-signal wasi-emulated-mman Dispatch; do
             [[ " $autolinks " == *" -l$l "* ]] || bad="$bad no -l$l autolinked;"
         done
         output="$("${RUN_WASM[@]}" "$CLIENT_BIN" 2>&1)" || bad="$bad the program failed under WasmKit;"
@@ -985,7 +1014,9 @@ for arch in "${ARCHES[@]}"; do
         [ "$(printf '%s\n' "$output" | head -2)" = "$EXPECTED_OUTPUT" ] || bad="$bad the program printed something else;"
         [ "$(printf '%s\n' "$output" | sed -n 4p)" = "$EXPECTED_BRIDGED" ] ||
             bad="$bad the program's numbers didn't bridge to NSNumber;"
-        [ $I18N = 0 ] || [ "$(printf '%s\n' "$output" | sed -n 5,6p)" = "$EXPECTED_I18N_OUTPUT" ] ||
+        [ "$(printf '%s\n' "$output" | sed -n 5p)" = "$EXPECTED_DISPATCH" ] ||
+            bad="$bad the program's Dispatch queues ran otherwise;"
+        [ $I18N = 0 ] || [ "$(printf '%s\n' "$output" | sed -n 6,7p)" = "$EXPECTED_I18N_OUTPUT" ] ||
             bad="$bad the program formatted its date or number otherwise;"
         # swift-testing beside this Foundation (not on the threads target,
         # whose runtime has no swift-testing): `import Testing` with

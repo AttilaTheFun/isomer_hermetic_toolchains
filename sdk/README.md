@@ -74,6 +74,31 @@ triple. Its programs need an engine with WASI Threads and exception handling
 (WasmKit 0.5.0's `run --wasi-threads`; the toolchain's own wasmkit, 0.3.1,
 rejects shared memory).
 
+## Dispatch on wasm
+
+swift.org's wasm SDKs have no libdispatch, so code written for Apple's
+platforms (`DispatchQueue.main.async`, a serial queue, `asyncAfter`) doesn't
+build there. Every wasm bundle here has a `Dispatch` module of Isomer's
+(`Isomer/Sources/Dispatch`), a subset of Apple's API, which Foundation
+re-exports as Apple's does:
+
+- `DispatchQueue` (`main`, `global(qos:)`, serial queues by label): `async`,
+  `asyncAfter`, `sync`, `suspend`/`resume`, specifics, `concurrentPerform`.
+  A queue's items run one at a time, in order, each a main-actor job, so on
+  the web they run on the page's event loop; `asyncAfter` waits with
+  `Task.sleep`.
+- `DispatchWorkItem`, `DispatchGroup`, `DispatchSemaphore`, `DispatchTime`,
+  `DispatchWallTime`, `DispatchQoS` and `dispatchPrecondition`.
+- Nothing blocks the one thread: a group's or a semaphore's wait with a
+  timeout returns `.timedOut` if it would have to wait, and one without a
+  timeout stops the program, saying so (use `notify`, or `await`).
+- Not there: `DispatchSource`, `DispatchIO`, `DispatchData`, `dispatchMain()`
+  and target queues.
+
+The module is a target of `Package.swift` only for the wasm SDKs' build
+(`ISOMER_DISPATCH`), so the package built anywhere else keeps the system's
+Dispatch.
+
 ## The minimum Android API
 
 The Android SDKs' minimum is API 23, swift.org's: every library in them is
@@ -92,11 +117,12 @@ Every SDK build checks its bundle before it is packed for release
 (sdk/build.sh's check step); a failure fails the build:
 
 - **the client**: a package that imports Foundation, FoundationNetworking,
-  Combine, CoreGraphics and os (Logger, `os_log`, signposts,
-  OSAllocatedUnfairLock, with nothing declared) builds and links against
-  the bundle, autolinks
-  Isomer's libraries and none of corelibs', and on wasm runs under WasmKit
-  (with swift-testing beside it, and a C++ interop client whose C++
+  Combine, CoreGraphics, os (Logger, `os_log`, signposts,
+  OSAllocatedUnfairLock, with nothing declared) and Dispatch (Android's
+  libdispatch; on wasm Isomer's, below) builds and links against the
+  bundle, autolinks Isomer's libraries and none of corelibs', and on wasm
+  runs under WasmKit (a serial queue, a group's notify, a semaphore with a
+  timeout and the main queue after a delay, in order; with swift-testing beside it, and a C++ interop client whose C++
   throws and catches and includes `<signal.h>`, and whose Swift converts
   `String` and `std.string` through the CxxStdlib overlay: every wasm
   target's runtime is built here, `sdk-check build-threads-runtime
