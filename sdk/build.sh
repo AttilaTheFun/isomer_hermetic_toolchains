@@ -344,12 +344,15 @@ autolinks_of() {
 
 # SwiftPM compiles a package's C and C++ with the clang first on PATH (the
 # toolset's rootPath has none), which in a container is the image's
-# (/usr/bin/clang, Ubuntu's 18). The threads target's toolset asks clang for
-# `-mllvm -wasm-use-legacy-eh=false`, an option of LLVM 20 and later, so its
+# (/usr/bin/clang, Ubuntu's 18). Every wasm target's toolset asks clang for
+# `-mllvm -wasm-use-legacy-eh=false`, an option of LLVM 20 and later, so their
 # builds run with this toolchain's clang (21, the SDK's) first on PATH, as a
 # swift.org toolchain installed is.
 swiftpm_env() {
-    if [ "$1" = wasm32-threads ]; then echo "PATH=$BIN:$PATH"; else echo "PATH=$PATH"; fi
+    case "$1" in
+        wasm32*) echo "PATH=$BIN:$PATH" ;;
+        *) echo "PATH=$PATH" ;;
+    esac
 }
 
 # --- fetch --------------------------------------------------------------------
@@ -1055,7 +1058,7 @@ import Foundation
 let status: CInt = await Testing.__swiftPMEntryPoint(passing: nil)
 exit(status)
 EOF
-        "$BIN/swift" build --build-system native --package-path "$TESTING" --scratch-path "$TESTING/.build" \
+        env "$(swiftpm_env "$arch")" "$BIN/swift" build --build-system native --package-path "$TESTING" --scratch-path "$TESTING/.build" \
             --swift-sdks-path "$CHECK_SDKS" --swift-sdk "$(swift_sdk_of "$arch")" -c release
         RUNNER="$(find "$TESTING/.build" -name Runner.wasm -type f -path "*/release/*" -print -quit)"
         if [ -z "$RUNNER" ]; then bad="$bad the swift-testing runner did not link;"
@@ -1178,7 +1181,7 @@ let status = (response as? HTTPURLResponse)?.statusCode ?? -1
 print("download:", status, try String(contentsOf: file, encoding: .utf8))
 try FileManager.default.removeItem(at: file)
 EOF
-        "$BIN/swift" build --build-system native --package-path "$DOWNLOAD" --scratch-path "$DOWNLOAD/.build" \
+        env "$(swiftpm_env "$arch")" "$BIN/swift" build --build-system native --package-path "$DOWNLOAD" --scratch-path "$DOWNLOAD/.build" \
             --swift-sdks-path "$CHECK_SDKS" --swift-sdk "$(swift_sdk_of "$arch")" -c release
         DOWNLOAD_BIN="$(find "$DOWNLOAD/.build" -name DownloadClient.wasm -type f -path "*/release/*" -print -quit)"
         if [ -z "$DOWNLOAD_BIN" ]; then bad="$bad the download client did not link;"
