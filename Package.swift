@@ -261,6 +261,11 @@ let package = Package(
 // build's choice, so an environment variable's: off by default, on in the
 // -i18n variant of the SDKs sdk/build.sh makes, whose ICU is the SDK's own.
 let isomerInternationalization = Context.environment["ISOMER_FOUNDATION_INTERNATIONALIZATION"] == "1"
+// Isomer's Dispatch (Isomer/Sources/Dispatch), in the wasm SDKs only, which
+// have no libdispatch: sdk/build.sh sets ISOMER_DISPATCH for their builds, and
+// only for them: a target of that name anywhere else (`swift build` or `swift test`
+// on Linux) would hide the system's Dispatch from the package's other modules.
+let isomerDispatch = Context.environment["ISOMER_DISPATCH"] == "1"
 
 package.products += [
     .library(name: "Foundation", targets: ["Foundation"]),
@@ -336,7 +341,8 @@ package.targets += [
             "FoundationEssentials",
             .target(name: "IsomerDispatchTime", condition: .when(platforms: [.android, .wasi])),
             .target(name: "CWasiThreadIdentity", condition: .when(platforms: [.wasi])),
-        ] + (isomerInternationalization ? ["IsomerFoundationInternationalization"] : []),
+        ] + (isomerInternationalization ? ["IsomerFoundationInternationalization"] : [])
+          + (isomerDispatch ? [Target.Dependency.target(name: "Dispatch", condition: .when(platforms: [.wasi]))] : []),
         path: "Isomer/Sources/Foundation",
         swiftSettings: [.swiftLanguageMode(.v5)]
     ),
@@ -347,6 +353,19 @@ package.targets += [
         swiftSettings: [.swiftLanguageMode(.v5)]
     ),
 ]
+
+// Apple's Dispatch, a subset of it, over the event loop the host drives Swift
+// Concurrency with; Foundation re-exports it, as Apple's Foundation re-exports
+// Dispatch.
+if isomerDispatch {
+    package.targets += [
+        .target(
+            name: "Dispatch",
+            path: "Isomer/Sources/Dispatch",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+    ]
+}
 
 // Link names, for a Swift SDK's build (sdk/build.sh sets ISOMER_SWIFT_SDK).
 // A client's object records the libraries its imports name, by the link
@@ -383,7 +402,7 @@ package.targets += [
 if Context.environment["ISOMER_SWIFT_SDK"] == "1" {
     let cTargets: Set<String> = ["_FoundationCShims", "CWasiThreadIdentity"]
     let resilientTargets: Set<String> = [
-        "Foundation", "FoundationNetworking", "IsomerFoundation", "IsomerDispatchTime",
+        "Foundation", "FoundationNetworking", "IsomerFoundation", "IsomerDispatchTime", "Dispatch",
         "IsomerFoundationInternationalization", "CoreGraphics", "Combine", "OSLog", "os",
     ]
     let wasiEmulated = ["wasi-emulated-getpid", "wasi-emulated-signal", "wasi-emulated-mman"]
