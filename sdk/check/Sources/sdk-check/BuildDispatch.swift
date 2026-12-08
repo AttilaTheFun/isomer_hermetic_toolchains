@@ -54,7 +54,8 @@ struct BuildDispatch: ParsableCommand {
             "-swift-version", "5", "-parse-as-library", "-O", "-wmo", "-num-threads", "0",
             "-module-name", "Dispatch", "-module-link-name", "swiftDispatch",
             "-enable-library-evolution",
-            "-emit-module", "-emit-module-path", module, "-emit-module-doc-path", doc,
+            // (The .swiftdoc is written beside the module.)
+            "-emit-module", "-emit-module-path", module,
             "-emit-module-interface-path", interface,
             "-c", "-o", object,
             "-Xfrontend", "-disable-incremental-llvm-codegen",
