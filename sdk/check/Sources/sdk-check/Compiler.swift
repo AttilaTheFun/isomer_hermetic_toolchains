@@ -10,6 +10,7 @@ struct Compiler {
     var swiftc: String { "\(bin)/swiftc" }
     var nm: String { "\(bin)/llvm-nm" }
     var objcopy: String { "\(bin)/llvm-objcopy" }
+    var ar: String { "\(bin)/llvm-ar" }
     var symbolgraphExtract: String { "\(bin)/swift-symbolgraph-extract" }
 
     var targetArguments: [String] { ["-target", target, "-sdk", sdk, "-resource-dir", resourceDir] }

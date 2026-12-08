@@ -381,13 +381,19 @@ if isomerDispatch {
 // FoundationEssentials calls them, and SwiftPM's `linkedLibrary` only reaches
 // this package's own links, never a client's.
 //
-// Isomer's own modules are built with library evolution, as an Apple SDK's
-// Foundation, CoreGraphics, Combine and os are, so that an app's library built
-// for distribution (resilient, `-library-level api`) can import them
-// publicly: isomer's `--@isomer//:library_evolution` builds its other
+// Every module a client imports is built with library evolution, as an
+// Apple SDK's Foundation, FoundationEssentials, CoreGraphics, Combine, os and
+// Dispatch are, so that an app's library built resilient imports them
+// without "was not compiled with library evolution support" (a warning; an
+// error for a library built for distribution, resilient at `-library-level
+// api`): Isomer's own and swift-foundation's (FoundationEssentials and
+// FoundationInternationalization, which Apple builds resilient from these
+// sources). isomer's `--@isomer//:library_evolution` builds its other
 // modules so (isomer's docs/library_evolution.md, which measured no frame
-// time and about 3% of the app's library for all of them). swift-foundation's
-// own modules and the collections stay as upstream builds them.
+// time and about 3% of the app's library for all of them). Android's
+// Dispatch is the stock libdispatch's overlay, rebuilt so by sdk/build.sh.
+// The collections and C shims, which the modules import internally, stay as
+// upstream builds them.
 //
 // FoundationInternationalization asks its clients for the SDK's ICU
 // (_FoundationICU, which it imports internally, so its module map's link
@@ -403,7 +409,8 @@ if Context.environment["ISOMER_SWIFT_SDK"] == "1" {
     let cTargets: Set<String> = ["_FoundationCShims", "CWasiThreadIdentity"]
     let resilientTargets: Set<String> = [
         "Foundation", "FoundationNetworking", "IsomerFoundation", "IsomerDispatchTime", "Dispatch",
-        "IsomerFoundationInternationalization", "CoreGraphics", "Combine", "OSLog", "os",
+        "FoundationEssentials", "FoundationInternationalization", "IsomerFoundationInternationalization",
+        "CoreGraphics", "Combine", "OSLog", "os",
     ]
     let wasiEmulated = ["wasi-emulated-getpid", "wasi-emulated-signal", "wasi-emulated-mman"]
         .flatMap { ["-Xfrontend", "-public-autolink-library", "-Xfrontend", $0] }

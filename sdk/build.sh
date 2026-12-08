@@ -50,11 +50,15 @@
 #              one may not, and swift-collections' modules need link names too
 #   prune      the stock bundle unpacked, corelibs Foundation taken out of
 #              each switched architecture's static resources
+#   dispatch   (Android) libdispatch's Swift overlay rebuilt with library
+#              evolution and a .swiftinterface (sdk-check build-dispatch), in
+#              place of the stock one, before the family imports it
 #   build      the family built by SwiftPM, -c release, against the pruned
 #              bundle (no corelibs module to find by mistake), each Swift
 #              module with `-module-link-name <its name>`
-#   assemble   the family's modules and archives put in, the helpers folded
-#              into the archives clients autolink
+#   assemble   the family's modules (with the resilient ones' .swiftinterface)
+#              and archives put in, the helpers folded into the archives
+#              clients autolink
 #   pack       the bundle archived reproducibly (sorted, clamped times, no
 #              owners), named as swift.org's so rules_swift takes it by
 #              checksum from a --distdir; its sha256 beside it
@@ -77,6 +81,10 @@
 #                           the SDK's archives and the platform's libraries at
 #                           the SDK's minimum (Android's API $API libc, libm,
 #                           libdl and liblog stubs; WASI's libc)
+#                resilience every module a client imports (Foundation and
+#                           FoundationEssentials, os, OSLog, Dispatch, ...) is
+#                           built with library evolution, and its
+#                           .swiftinterface typechecks against the bundle
 #              Any failure fails the build: no bundle is published that a
 #              consumer at the SDK's minimum can't link.
 #
@@ -249,6 +257,9 @@ DEPS=(
     "swift-collections https://github.com/apple/swift-collections.git 1.1.6 c11818f3cae0780656baa430b49e7f163f08dffd"
     "swift-syntax https://github.com/swiftlang/swift-syntax.git swift-6.4.2-RELEASE 050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf"
     "swift-foundation-icu https://github.com/apple/swift-foundation-icu.git swift-6.4.2-RELEASE f986d0728da0766cf81f371521b909d4a11681d2"
+    # Android's Dispatch overlay, rebuilt with library evolution (the
+    # dispatch step); not a package, so SwiftPM never sees it.
+    "swift-corelibs-libdispatch https://github.com/swiftlang/swift-corelibs-libdispatch.git swift-6.4.2-RELEASE 2017c8a7ed86a201604cec55cd648b725afadab5"
 )
 
 # What clients import, built with their dependencies (by target: SwiftPM
@@ -435,7 +446,7 @@ for dep in "${DEPS[@]}"; do
         git -c advice.detachedHead=false clone -q --depth 1 --branch "$ref" "$url" "$dir"
     fi
     [ "$(git -C "$dir" rev-parse HEAD)" = "$commit" ] || { echo "$name at $ref is not $commit" >&2; exit 1; }
-    git -C "$dir" checkout -q -- Package.swift
+    [ ! -f "$dir/Package.swift" ] || git -C "$dir" checkout -q -- Package.swift
     echo "$name $ref ($commit)"
 done
 # swift-collections' modules carry their link names too, as this package's
@@ -763,6 +774,26 @@ rm -rf "$BUILD_SDKS"; mkdir -p "$BUILD_SDKS"
 cp -a "$PRUNED/$BUNDLE" "$BUILD_SDKS/"
 set_up "$BUILD_SDKS"
 
+# Android's Dispatch: the stock SDK's is libdispatch's Swift overlay built
+# without library evolution, so a resilient library of an app's can't
+# import it cleanly (Package.swift's ISOMER_SWIFT_SDK block says why every
+# module a client imports is resilient). sdk-check build-dispatch builds the
+# same sources at the same release with it, and a .swiftinterface, into the
+# bundle that goes out and the build's copy, before Foundation (which
+# imports Dispatch) is compiled against it. wasm's Dispatch is Isomer's,
+# built with the family.
+if [ "$PLATFORM" = android ]; then
+    for arch in "${ARCHES[@]}"; do
+        step dispatch "libdispatch's overlay with library evolution, for $(triple_of "$arch")"
+        rel="$(static_rel_of "$arch")"
+        "$SDK_CHECK" build-dispatch --bin "$BIN" --target "$(triple_of "$arch")" \
+            --sdk "$BUILD_SDKS/$BUNDLE/swift-android/ndk-sysroot" --resource-dir "$BUILD_SDKS/$BUNDLE/$rel" \
+            --archives "$BUILD_SDKS/$BUNDLE/$rel/$PLATFORM" --source "$WORK/deps/swift-corelibs-libdispatch" \
+            --module-triple "${MODULE_TRIPLE[$arch]}" \
+            --install "$BUILD_SDKS/$BUNDLE/$rel/$PLATFORM" --install "$PRUNED/$BUNDLE/$rel/$PLATFORM"
+    done
+fi
+
 # Autolink entries are written when the importing module compiles: a client
 # of Foundation records the libraries of the modules it can see, and
 # FoundationEssentials' swift-collections and C shims, and Foundation's
@@ -851,6 +882,16 @@ for arch in "${ARCHES[@]}"; do
             cp "$PRODUCTS_DIR/Modules/$module.swiftmodule" "$OS_DIR/$module.swiftmodule/${MODULE_TRIPLE[$arch]}.swiftmodule"
             [ ! -f "$PRODUCTS_DIR/Modules/$module.swiftdoc" ] ||
                 cp "$PRODUCTS_DIR/Modules/$module.swiftdoc" "$OS_DIR/$module.swiftmodule/${MODULE_TRIPLE[$arch]}.swiftdoc"
+            # A resilient module's interface (SwiftPM emits one for a target
+            # built with library evolution), as an Apple SDK ships it: what a
+            # compiler that can't read the binary module builds it from.
+            # sdk-check resilience typechecks it against the bundle.
+            for interface in "$PRODUCTS_DIR/Modules/$module.swiftinterface" "$PRODUCTS_DIR/$module.swiftinterface"; do
+                if [ -f "$interface" ]; then
+                    cp "$interface" "$OS_DIR/$module.swiftmodule/${MODULE_TRIPLE[$arch]}.swiftinterface"
+                    break
+                fi
+            done
             modules+=("$module")
             echo "  in: $module.swiftmodule, lib$module.a ($(human "$(size_of "$OS_DIR/lib$module.a")"))"
         else
@@ -894,7 +935,7 @@ step pack
 # anything else (CI's workflow, sdk/check, the README) leaves the bundle,
 # and its checksum, as they were.
 EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$REPO" log -1 --format=%ct -- Package.swift Sources Isomer sdk/build.sh sdk/patches \
-    sdk/check/Sources/sdk-check/ThreadsRuntime.swift 2>/dev/null || true)}"
+    sdk/check/Sources/sdk-check/ThreadsRuntime.swift sdk/check/Sources/sdk-check/BuildDispatch.swift 2>/dev/null || true)}"
 [ -n "$EPOCH" ] || { echo "no commit time: set SOURCE_DATE_EPOCH" >&2; exit 1; }
 ARCHIVE="$OUT/$ARCHIVE_NAME"
 rm -f "$ARCHIVE" "$ARCHIVE.sha256"
@@ -943,7 +984,11 @@ EOF
 cat > "$CLIENT/Sources/Resilient/Resilient.swift" <<'EOF'
 public import Combine
 public import CoreGraphics
+public import Dispatch
 public import Foundation
+public import FoundationEssentials
+public import os
+public import OSLog
 
 public func inset(_ rect: CGRect, by amount: CGFloat) -> CGRect { rect.insetBy(dx: amount, dy: amount) }
 public func urls() -> PassthroughSubject<URL, Never> { PassthroughSubject() }
@@ -1400,6 +1445,15 @@ EOF
     "$SDK_CHECK" undefined "${check_args[@]}" "${resolve_args[@]}"
     "$SDK_CHECK" autolink "${check_args[@]}" "${module_args[@]}" "${library_dirs[@]}"
     "$SDK_CHECK" pairing "${check_args[@]}" "${resolve_args[@]}" "${module_args[@]}"
+    # Every module a client imports, resilient with an interface that
+    # typechecks (Package.swift's ISOMER_SWIFT_SDK block; Android's Dispatch,
+    # the dispatch step's): those this target has.
+    resilient_args=()
+    for m in Foundation FoundationEssentials FoundationInternationalization FoundationNetworking IsomerFoundation \
+        IsomerFoundationInternationalization CoreGraphics Combine OSLog os Dispatch; do
+        [ ! -d "$RESOURCES/$PLATFORM/$m.swiftmodule" ] || resilient_args+=(--module "$m")
+    done
+    "$SDK_CHECK" resilience "${check_args[@]}" "${resilient_args[@]}"
 done
 
 # --- the result -------------------------------------------------------------------

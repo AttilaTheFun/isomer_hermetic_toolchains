@@ -18,6 +18,12 @@ struct SDKCheck: ParsableCommand {
               undefined  every archive's undefined symbols are defined by the
                          SDK's archives or by the platform's libraries at its
                          oldest supported level (Android's API, WASI's libc)
+              resilience every module clients import is built with library
+                         evolution (a resilient library imports it publicly
+                         without a diagnostic) and its .swiftinterface
+                         typechecks against the SDK
+            For Android: build-dispatch, libdispatch's Swift overlay built with
+            library evolution in place of the stock SDK's.
             For the threads SDK (sdk/build.sh wasm-threads): build-threads-runtime,
             the wasm32-unknown-wasip1-threads runtime from upstream's sources and
             sdk/patches; threads-clients, a TaskGroup over threads and C++
@@ -32,7 +38,7 @@ struct SDKCheck: ParsableCommand {
             unpacked and run (wineboot, cmd, an arm64 hello world, Notepad's
             window); wine-proof, its proof.zip; wine-draft, the draft on main.
             """,
-        subcommands: [Autolink.self, Pairing.self, Undefined.self, BuildThreadsRuntime.self, ThreadsClients.self,
+        subcommands: [Autolink.self, Pairing.self, Undefined.self, Resilience.self, BuildDispatch.self, BuildThreadsRuntime.self, ThreadsClients.self,
                       Version.self, Proof.self, Draft.self,
                       WineBuild.self, WineCheck.self, WineProof.self, WineDraft.self]
     )
