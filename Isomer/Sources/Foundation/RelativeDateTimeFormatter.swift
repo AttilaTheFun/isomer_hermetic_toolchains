@@ -1,12 +1,12 @@
 // RelativeDateTimeFormatter: a date relative to another as words ("2 hours
 // ago", "in 3 days", "yesterday"), by the largest unit that differs. A
-// Swift class, as Isomer's other formatters are (Apple's is a Formatter),
-// and English whatever the locale: Isomer's Foundation formats without ICU
-// unless an app asks for it (docs/parity/Foundation.md).
+// Swift class, a Formatter as Apple's is, and English whatever the locale:
+// Isomer's Foundation formats without ICU unless an app asks for it
+// (docs/parity/Foundation.md).
 
 import FoundationEssentials
 
-open class RelativeDateTimeFormatter: @unchecked Sendable {
+open class RelativeDateTimeFormatter: Formatter, @unchecked Sendable {
     /// Numbers ("1 day ago"), or the names a language has for some of them
     /// ("yesterday", "last week", "now").
     public enum DateTimeStyle: Int, Sendable {
@@ -27,7 +27,7 @@ open class RelativeDateTimeFormatter: @unchecked Sendable {
     open var calendar: Calendar! = .current
     open var locale: Locale! = .current
 
-    public init() {}
+    public override init() { super.init() }
 
     /// The largest of the components' year, month, week, day, hour, minute
     /// and second that isn't zero, as a time from now ("in 2 days") or
@@ -57,7 +57,7 @@ open class RelativeDateTimeFormatter: @unchecked Sendable {
     }
 
     /// A date relative to now; nil for anything else.
-    open func string(for obj: Any?) -> String? {
+    open override func string(for obj: Any?) -> String? {
         guard let date = obj as? Date else { return nil }
         return localizedString(for: date, relativeTo: Date())
     }

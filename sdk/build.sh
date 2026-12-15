@@ -62,7 +62,8 @@
 #              what `import Foundation` autolinks, and that the program has
 #              Isomer's Foundation and nothing of corelibs'; on wasm the
 #              program is also run, under the toolchain's WasmKit, and so are
-#              two swift-testing tests that use Foundation. Then sdk-check
+#              two swift-testing tests that use Foundation and Foundation's
+#              own (Isomer/Tests/FoundationTests). Then sdk-check
 #              (sdk/check, a Swift program built by the same toolchain) on
 #              the bundle, for each of its modules the build made:
 #                autolink   `import M` autolinks -lM, and every library an
@@ -1127,6 +1128,29 @@ EOF
             output="$("$BIN/wasmkit" run "$RUNNER" 2>&1)" || bad="$bad swift-testing's tests failed under WasmKit;"
             echo "swift-testing under WasmKit:"; printf '%s\n' "$output" | sed 's/^/  | /'
             [[ "$output" == *"with 2 tests"*" passed"* ]] || bad="$bad swift-testing didn't find and pass both tests;"
+        fi
+        # Isomer's Foundation's own tests (Isomer/Tests/FoundationTests:
+        # its formatters), against this bundle's Foundation, with or without
+        # FoundationInternationalization, as an app's tests would build them.
+        FOUNDATION_TESTS="$WORK/foundation-tests"
+        rm -rf "$FOUNDATION_TESTS"; mkdir -p "$FOUNDATION_TESTS/Sources/Runner"
+        cp "$TESTING/Package.swift" "$FOUNDATION_TESTS/Package.swift"
+        cp "$REPO"/Isomer/Tests/FoundationTests/*.swift "$FOUNDATION_TESTS/Sources/Runner/"
+        cat > "$FOUNDATION_TESTS/Sources/Runner/main.swift" <<'EOF'
+import Testing
+import Foundation
+
+let status: CInt = await Testing.__swiftPMEntryPoint(passing: nil)
+exit(status)
+EOF
+        env "$(swiftpm_env "$arch")" "$BIN/swift" build --build-system native --package-path "$FOUNDATION_TESTS" \
+            --scratch-path "$FOUNDATION_TESTS/.build" --swift-sdks-path "$CHECK_SDKS" --swift-sdk "$(swift_sdk_of "$arch")" -c release
+        RUNNER="$(find "$FOUNDATION_TESTS/.build" -name Runner.wasm -type f -path "*/release/*" -print -quit)"
+        if [ -z "$RUNNER" ]; then bad="$bad Foundation's tests did not link;"
+        else
+            output="$("$BIN/wasmkit" run "$RUNNER" 2>&1)" || bad="$bad Foundation's tests failed under WasmKit;"
+            echo "Foundation's tests under WasmKit:"; printf '%s\n' "$output" | sed 's/^/  | /'
+            [[ "$output" == *"Test run with "*" passed after"* ]] || bad="$bad Foundation's tests didn't pass;"
         fi
         fi
         # Swift's C++ interop: a C++ target whose header takes the C
