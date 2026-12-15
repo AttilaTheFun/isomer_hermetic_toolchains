@@ -117,6 +117,53 @@ The module is a target of `Package.swift` only for the wasm SDKs' build
 (`ISOMER_DISPATCH`), so the package built anywhere else keeps the system's
 Dispatch.
 
+## Formatters
+
+Code shared with Apple's platforms often formats with Foundation's
+formatter classes rather than FormatStyle, as most third-party Swift does.
+Isomer's Foundation has them (`Isomer/Sources/Foundation`), Swift classes
+that subclass its `Formatter`, a subset of Apple's API:
+
+- `DateFormatter`: `dateFormat`, `dateStyle`, `timeStyle`, `locale`,
+  `timeZone`, `calendar`, `isLenient`, `defaultDate`, `twoDigitStartDate`,
+  `formattingContext`, the symbol lists (`monthSymbols`, `amSymbol` and the
+  rest), `string(from:)`, `date(from:)`, `string(for:)` and
+  `localizedString(from:dateStyle:timeStyle:)`.
+- `NumberFormatter`: `numberStyle` (every style), `locale`, the integer,
+  fraction and significant digits, grouping (`usesGroupingSeparator`,
+  `groupingSize`, `secondaryGroupingSize`), `roundingMode`, `multiplier`,
+  `allowsFloats`, `isLenient`, `alwaysShowsDecimalSeparator`, the symbols and
+  affixes (`decimalSeparator`, `currencyCode`, `currencySymbol`,
+  `positivePrefix` and the rest), `string(from:)`, `number(from:)`,
+  `string(for:)` (any of Swift's numbers, NSNumber or Decimal) and
+  `localizedString(from:number:)`.
+- `ISO8601DateFormatter` (over FoundationEssentials' ISO 8601 style) and
+  `RelativeDateTimeFormatter` (English), as before, now Formatters.
+
+What each SDK does with them:
+
+| | plain | -i18n |
+| --- | --- | --- |
+| `dateFormat` (Unicode patterns: y, M, L, d, E, a, h, H, K, k, m, s, S, z, Z, X, x, O, Q, G, w, D and the rest; quoted literals), formatted and parsed | yes, without ICU (Isomer/Sources/Foundation/DateFormatPattern.swift) | yes, the same code |
+| month, weekday, AM/PM and era names | English (`en_US_POSIX`'s), every locale | the locale's (the calendar's symbols) |
+| time zones | GMT and fixed offsets; `z`, `zzzz`, `v` write the GMT offset ("GMT-8") | every zone; `z` "PST", `zzzz` "Pacific Standard Time" |
+| `dateStyle`/`timeStyle` | en_US's patterns, every locale (`dateFormat` gives them) | the locale's, by Date.FormatStyle (`dateFormat` still gives en_US's) |
+| `NumberFormatter` | en_US's conventions ("1,234.5", "$1,234.50", "26%"), every locale; currency US dollars unless set | the locale's, by Decimal.FormatStyle, unless a symbol, an affix, the multiplier or half-down rounding is set (then en_US's patterns with the locale's separators) |
+| `.spellOut`, `.ordinal` | English | English |
+
+Without FoundationInternationalization every `Locale` is swift-foundation's
+unlocalized one (`en_001`), so these are what an app on the plain SDK gets
+whatever locale it asks for. Not there in either: the template methods
+(`setLocalizedDateFormatFromTemplate(_:)`, `dateFormat(fromTemplate:options:locale:)`),
+`doesRelativeDateFormatting`, `getObjectValue(_:for:errorDescription:)`, NSCopying,
+NumberFormatter's format strings (`positiveFormat`, `negativeFormat`), padding
+(`formatWidth`), `minimum`/`maximum`, rounding increments and
+`generatesDecimalNumbers`.
+
+Their tests are `Isomer/Tests/FoundationTests` (swift-testing), which the
+check step builds against each wasm SDK and runs under WasmKit, so the
+plain SDK's answers and the -i18n one's are both checked.
+
 ## The minimum Android API
 
 The Android SDKs' minimum is API 23, swift.org's: every library in them is
@@ -147,6 +194,9 @@ Every SDK build checks its bundle before it is packed for release
   --triple`, with its C++ runtimes' WebAssembly exceptions and the
   overlay, and every wasm toolset takes `-fwasm-exceptions`, `-lunwind`,
   `_WASI_EMULATED_SIGNAL` and `-lwasi-emulated-signal`);
+- **Foundation's tests**, on wasm (but the threads target, whose runtime
+  has no swift-testing): `Isomer/Tests/FoundationTests` built against the
+  bundle and run under WasmKit (the formatters, above);
 - **the threads target's**, in the threads SDK, under WasmKit 0.5.0 with
   WASI Threads: the client and the C++ interop client, and `sdk-check
   threads-clients`: a TaskGroup of 64 tasks on a task executor over four

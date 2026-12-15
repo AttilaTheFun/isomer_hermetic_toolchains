@@ -1,12 +1,12 @@
 // ISO8601DateFormatter (Apple's Foundation and corelibs have it;
 // swift-foundation has the format style it is written over): a date as
 // ISO 8601 text and back, its fields and separators chosen by `formatOptions`.
-// A Swift class, as Isomer's other Foundation classes are (Apple's is a
-// Formatter).
+// A Swift class, a Formatter as Apple's is. FoundationEssentials' format
+// style needs no ICU, so it works in every SDK.
 
 import FoundationEssentials
 
-open class ISO8601DateFormatter: @unchecked Sendable {
+open class ISO8601DateFormatter: Formatter, @unchecked Sendable {
     /// Which fields the text has, and how they are separated (Apple's raw
     /// values, CFISO8601DateFormatOptions).
     public struct Options: OptionSet, Sendable {
@@ -29,19 +29,30 @@ open class ISO8601DateFormatter: @unchecked Sendable {
         public static var withInternetDateTime: Options { [.withFullDate, .withFullTime] }
     }
 
-    /// The time zone the text is in (GMT unless set).
-    open var timeZone: TimeZone! = TimeZone(secondsFromGMT: 0)
+    /// The time zone the text is in (GMT unless set; nil sets it back).
+    open var timeZone: TimeZone! {
+        get { storedTimeZone }
+        set { storedTimeZone = newValue ?? TimeZone(secondsFromGMT: 0)! }
+    }
+    private var storedTimeZone: TimeZone = TimeZone(secondsFromGMT: 0)!
+
     open var formatOptions: Options = .withInternetDateTime
 
-    public init() {}
+    public override init() { super.init() }
 
     open func string(from date: Date) -> String {
-        Self.style(formatOptions, timeZone ?? TimeZone(secondsFromGMT: 0)!).format(date)
+        Self.style(formatOptions, storedTimeZone).format(date)
     }
 
     /// The date the text says, or nil when it isn't one in these options.
     open func date(from string: String) -> Date? {
-        try? Self.style(formatOptions, timeZone ?? TimeZone(secondsFromGMT: 0)!).parse(string)
+        try? Self.style(formatOptions, storedTimeZone).parse(string)
+    }
+
+    /// A date's text; nil for anything but a date.
+    open override func string(for obj: Any?) -> String? {
+        guard let date = obj as? Date else { return nil }
+        return string(from: date)
     }
 
     open class func string(from date: Date, timeZone: TimeZone, formatOptions: Options = []) -> String {
