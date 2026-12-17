@@ -310,8 +310,14 @@ struct LocaleCache : Sendable, ~Copyable {
         var base = Substring(name)
         if let dot = base.firstIndex(of: ".") { base = base[..<dot] }
         if let at = base.firstIndex(of: "@") { base = base[..<at] }
-        let identifier = String(base).replacingOccurrences(of: "-", with: "_")
+        let identifier = Self.replacing("-", with: "_", in: String(base))
         return identifier.isEmpty || identifier == "C" || identifier == "POSIX" ? nil : identifier
+    }
+
+    /// `text` with every `old` made `new` (no Foundation's string methods
+    /// here, in FoundationEssentials).
+    static func replacing(_ old: Character, with new: Character, in text: String) -> String {
+        String(text.map { $0 == old ? new : $0 })
     }
 
     static func environmentLocale() -> String? {
@@ -327,9 +333,9 @@ struct LocaleCache : Sendable, ~Copyable {
     static func environmentLanguages(locale: String?) -> [String] {
         if let list = environment("LANGUAGE") {
             let languages = list.split(separator: ":").compactMap { localeIdentifier(posix: String($0)) }
-            if !languages.isEmpty { return languages.map { $0.replacingOccurrences(of: "_", with: "-") } }
+            if !languages.isEmpty { return languages.map { Self.replacing("_", with: "-", in: $0) } }
         }
-        return [(locale ?? fallbackLocale).replacingOccurrences(of: "_", with: "-")]
+        return [Self.replacing("_", with: "-", in: locale ?? fallbackLocale)]
     }
 
     func preferences() -> (LocalePreferences, Bool) {
