@@ -21,19 +21,19 @@ import Testing
 @Suite("Locale from the environment")
 private struct LocaleEnvironmentTests {
     @Test func posixNamesAreIdentifiers() {
-        #expect(LocaleCache.State.localeIdentifier(posix: "en_US.UTF-8") == "en_US")
-        #expect(LocaleCache.State.localeIdentifier(posix: "en_US") == "en_US")
-        #expect(LocaleCache.State.localeIdentifier(posix: "sr_RS@latin") == "sr_RS")
-        #expect(LocaleCache.State.localeIdentifier(posix: "de_DE.ISO-8859-1@euro") == "de_DE")
-        #expect(LocaleCache.State.localeIdentifier(posix: "zh-Hans-CN") == "zh_Hans_CN")
-        #expect(LocaleCache.State.localeIdentifier(posix: "fr") == "fr")
+        #expect(LocaleCache.localeIdentifier(posix: "en_US.UTF-8") == "en_US")
+        #expect(LocaleCache.localeIdentifier(posix: "en_US") == "en_US")
+        #expect(LocaleCache.localeIdentifier(posix: "sr_RS@latin") == "sr_RS")
+        #expect(LocaleCache.localeIdentifier(posix: "de_DE.ISO-8859-1@euro") == "de_DE")
+        #expect(LocaleCache.localeIdentifier(posix: "zh-Hans-CN") == "zh_Hans_CN")
+        #expect(LocaleCache.localeIdentifier(posix: "fr") == "fr")
     }
 
     @Test func cAndPOSIXNameNoLocale() {
-        #expect(LocaleCache.State.localeIdentifier(posix: "C") == nil)
-        #expect(LocaleCache.State.localeIdentifier(posix: "C.UTF-8") == nil)
-        #expect(LocaleCache.State.localeIdentifier(posix: "POSIX") == nil)
-        #expect(LocaleCache.State.localeIdentifier(posix: "") == nil)
+        #expect(LocaleCache.localeIdentifier(posix: "C") == nil)
+        #expect(LocaleCache.localeIdentifier(posix: "C.UTF-8") == nil)
+        #expect(LocaleCache.localeIdentifier(posix: "POSIX") == nil)
+        #expect(LocaleCache.localeIdentifier(posix: "") == nil)
     }
 }
 #endif
