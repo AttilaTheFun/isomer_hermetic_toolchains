@@ -290,19 +290,62 @@ struct LocaleCache : Sendable, ~Copyable {
         return preferredLocaleID
     }
 #else
+    // Off Apple's platforms there are no user preferences to read: the
+    // current locale and languages come from the POSIX environment, as a C
+    // program's do. LC_ALL, else LANG ("en_US.UTF-8": the codeset and any
+    // "@modifier" dropped; "C" and "POSIX" name no locale), and the languages
+    // from GNU's LANGUAGE ("en_US:fr"), else the locale's own. A host that
+    // knows the device's settings (Isomer's on Android and the web) sets them
+    // before any Swift runs. With none, en_001, as before.
+    private static let fallbackLocale = "en_001"
+
+    private static func environment(_ name: String) -> String? {
+        guard let value = ProcessInfo.processInfo.environment[name], !value.isEmpty else { return nil }
+        return value
+    }
+
+    /// A POSIX locale name as a locale identifier: "en_US.UTF-8" is
+    /// "en_US", "sr_RS@latin" is "sr_RS"; nil for "C", "POSIX" or nothing.
+    static func localeIdentifier(posix name: String) -> String? {
+        var base = Substring(name)
+        if let dot = base.firstIndex(of: ".") { base = base[..<dot] }
+        if let at = base.firstIndex(of: "@") { base = base[..<at] }
+        let identifier = String(base).replacingOccurrences(of: "-", with: "_")
+        return identifier.isEmpty || identifier == "C" || identifier == "POSIX" ? nil : identifier
+    }
+
+    static func environmentLocale() -> String? {
+        for name in ["LC_ALL", "LANG"] {
+            if let value = environment(name) {
+                // The first one set decides, as in C: LC_ALL=C means no locale.
+                return localeIdentifier(posix: value)
+            }
+        }
+        return nil
+    }
+
+    static func environmentLanguages(locale: String?) -> [String] {
+        if let list = environment("LANGUAGE") {
+            let languages = list.split(separator: ":").compactMap { localeIdentifier(posix: String($0)) }
+            if !languages.isEmpty { return languages.map { $0.replacingOccurrences(of: "_", with: "-") } }
+        }
+        return [(locale ?? fallbackLocale).replacingOccurrences(of: "_", with: "-")]
+    }
+
     func preferences() -> (LocalePreferences, Bool) {
+        let locale = Self.environmentLocale()
         var prefs = LocalePreferences()
-        prefs.locale = "en_001"
-        prefs.languages = ["en-001"]
+        prefs.locale = locale ?? Self.fallbackLocale
+        prefs.languages = Self.environmentLanguages(locale: locale)
         return (prefs, true)
     }
 
     func preferredLanguages(forCurrentUser: Bool) -> [String] {
-        [Locale.canonicalLanguageIdentifier(from: "en-001")]
+        Self.environmentLanguages(locale: Self.environmentLocale()).map { Locale.canonicalLanguageIdentifier(from: $0) }
     }
 
     func preferredLocale() -> String? {
-        "en_001"
+        Self.environmentLocale() ?? Self.fallbackLocale
     }
 #endif
 
