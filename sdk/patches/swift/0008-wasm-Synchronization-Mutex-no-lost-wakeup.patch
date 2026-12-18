@@ -1,0 +1,81 @@
+From ef54a6c17641a8738143979f5297c4ec98c53062 Mon Sep 17 00:00:00 2001
+From: Agent <344224964+logan-shire-agent[bot]@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 16:29:45 +0000
+Subject: [PATCH] [wasm][Synchronization] Mutex: no lost wakeup with two
+ waiters
+
+A waiter woken from _wait took the mutex by compareExchange(.unlocked ->
+.locked). With a second waiter asleep, the mutex was then .locked, so its
+unlock (exchange(.unlocked) == .contended) woke nobody, and the second
+waiter slept forever with the mutex unlocked. Take it after waking by
+exchange(.contended), as a futex mutex does (Drepper's "Futexes Are
+Tricky", mutex2): the unlock that follows wakes the next waiter, if any.
+---
+ .../Synchronization/Mutex/WasmImpl.swift      | 42 +++++++------------
+ 1 file changed, 15 insertions(+), 27 deletions(-)
+
+diff --git a/stdlib/public/Synchronization/Mutex/WasmImpl.swift b/stdlib/public/Synchronization/Mutex/WasmImpl.swift
+index 2e6560a6..8a00b5bc 100644
+--- a/stdlib/public/Synchronization/Mutex/WasmImpl.swift
++++ b/stdlib/public/Synchronization/Mutex/WasmImpl.swift
+@@ -77,7 +77,7 @@ public struct _MutexHandle: ~Copyable {
+     // really want to perform the strong variant before attempting to do weak
+     // ones in the loop.
+ 
+-    var (exchanged, state) = storage.compareExchange(
++    let (exchanged, initial) = storage.compareExchange(
+       expected: .unlocked,
+       desired: .locked,
+       successOrdering: .acquiring,
+@@ -89,34 +89,22 @@ public struct _MutexHandle: ~Copyable {
+       return
+     }
+ 
+-    while !exchanged {
+-      // If we're not already contended, go ahead and transition the mutex state
+-      // into being contended. If when we do this that the value stored there
+-      // was unlocked, then we know we unintentionally acquired the lock. A
+-      // weird quirk that occurs if this happens is that we go directly from
+-      // .unlocked -> .contended when in fact the lock may not be contended.
+-      // We may be able to do another atomic access and change it to .locked if
+-      // acquired it, but it may cause more problems than just potentially
+-      // calling wake with no waiters.
+-      if state != .contended, storage.exchange(
+-        .contended,
+-        ordering: .acquiring
+-      ) == .unlocked {
+-        // Locked!
+-        return
+-      }
+-
+-      // Block until unlock has been called. This will return early if the call
+-      // to unlock happened between attempting to acquire and attempting to
+-      // wait while nobody else managed to acquire it yet.
++    // Contended. Mark the mutex contended before sleeping, and after waking
++    // take it the same way, by exchanging in .contended: if a woken waiter
++    // took it as .locked, another waiter still asleep would never be woken,
++    // as this mutex's unlock would see .locked and wake nobody. (A mutex taken
++    // as .contended with nobody waiting costs a spurious wake at its unlock.)
++    var state = initial
++    if state != .contended {
++      state = storage.exchange(.contended, ordering: .acquiring)
++    }
++
++    while state != .unlocked {
++      // Block until unlock has been called. This returns at once if the
++      // mutex is no longer .contended (unlocked in the meantime).
+       storage._wait(expected: .contended)
+ 
+-      (exchanged, state) = storage.weakCompareExchange(
+-        expected: .unlocked,
+-        desired: .locked,
+-        successOrdering: .acquiring,
+-        failureOrdering: .relaxed
+-      )
++      state = storage.exchange(.contended, ordering: .acquiring)
+     }
+ 
+     // Locked!
+-- 
+2.43.0
+

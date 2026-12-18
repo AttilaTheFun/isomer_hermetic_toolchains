@@ -55,6 +55,13 @@ swift-experimental-string-processing at `swift-6.4.2-RELEASE`, wasi-libc at
 - `swift/0004`: build-script's `--build-wasi-threads-stdlib-only` (the
   sysroot and the threads stdlib, not the plain stdlib or the Swift SDK
   product);
+- `swift/0008`: Synchronization's `Mutex` on wasm without a lost wakeup: a
+  waiter woken from its wait took the mutex as `locked` rather than
+  `contended`, so with a second waiter asleep the next unlock woke nobody
+  and that waiter slept forever, the mutex unlocked (Foundation's caches
+  hung so when four threads first formatted dates at once); it now takes it
+  by exchanging in `contended`, as a futex mutex does (upstream's main has
+  the same code);
 - `llvm-project/`: llvm/llvm-project#168449 and libunwind's assembly left
   empty on wasm, which LLVM 21's libunwind needs (0002 applies them too, when
   they aren't already).
