@@ -1,0 +1,94 @@
+From 765f555303041cd43e84154c338f0e5817a3af56 Mon Sep 17 00:00:00 2001
+From: Yuta Saito <yuta@goodnotes.com>
+Date: Wed, 10 Jun 2026 12:37:22 +0000
+Subject: [PATCH] [wasm][Synchronization] Use busywait when wasi-libc's
+ busywait mode is opted in
+
+When Swift runs on wasm32-unknown-wasip1-threads in a web browser,
+WebAssembly waiting instructions cannot be used on the main thread.
+However, Synchronization mutex locking currently assumes it may block in
+that situation, which makes contended locking fail in browser hosts when
+it reaches `llvm.wasm.memory.atomic.wait32`. (you will see
+`Atomics.wait cannot be called in this context`)
+
+wasi-libc has an opt-in mode that makes futex wait on a thread to use
+busywait instead of `atomic.wait32`. This change adopts the same model
+by referencing the same opt-in flag.
+
+See: WebAssembly/wasi-libc#562.
+---
+ .../swift/shims/_SynchronizationShims.h       | 21 +++++++++++++++++++
+ .../Synchronization/Mutex/WasmImpl.swift      | 18 ++++++++++++++++
+ 2 files changed, 39 insertions(+)
+
+diff --git a/stdlib/public/SwiftShims/swift/shims/_SynchronizationShims.h b/stdlib/public/SwiftShims/swift/shims/_SynchronizationShims.h
+index 545ea1f..ae90e38 100644
+--- a/stdlib/public/SwiftShims/swift/shims/_SynchronizationShims.h
++++ b/stdlib/public/SwiftShims/swift/shims/_SynchronizationShims.h
+@@ -16,6 +16,27 @@
+ #include "SwiftStdbool.h"
+ #include "SwiftStdint.h"
+ 
++#if defined(__wasi__) && defined(__wasm__)
++// Note: `__wasilibc_use_busy_futex` is a thread-local Wasm global defined by
++// wasi-libc in `__wasilibc_busywait.c`:
++// https://github.com/WebAssembly/wasi-libc/blob/wasi-sdk-32/libc-top-half/musl/src/thread/wasi-threads/__wasilibc_busywait.c#L33
++//
++// It becomes nonzero on the current thread after calling
++// `__wasilibc_enable_futex_busywait_on_current_thread()`.
++//
++// Background:
++// https://github.com/WebAssembly/wasi-libc/pull/562
++static inline __swift_uint32_t _swift_stdlib_wasilibc_use_busy_futex_get() {
++  __swift_uint32_t val;
++  __asm__(
++      ".globaltype __wasilibc_use_busy_futex, i32\n"
++      "global.get __wasilibc_use_busy_futex\n"
++      "local.set %0\n"
++      : "=r"(val));
++  return val;
++}
++#endif
++
+ #if defined(__linux__)
+ #include <errno.h>
+ #include <linux/futex.h>
+diff --git a/stdlib/public/Synchronization/Mutex/WasmImpl.swift b/stdlib/public/Synchronization/Mutex/WasmImpl.swift
+index 2e6560a..e3988bc 100644
+--- a/stdlib/public/Synchronization/Mutex/WasmImpl.swift
++++ b/stdlib/public/Synchronization/Mutex/WasmImpl.swift
+@@ -13,6 +13,8 @@
+ // Note: All atomic accesses on Wasm are sequentially consistent regardless of
+ // what ordering we tell LLVM to use.
+ 
++import _SynchronizationShims
++
+ @_extern(c, "llvm.wasm.memory.atomic.wait32")
+ internal func _swift_stdlib_wait(
+   on: UnsafePointer<UInt32>,
+@@ -26,6 +28,22 @@ internal func _swift_stdlib_wake(on: UnsafePointer<UInt32>, count: UInt32) -> UI
+ extension Atomic where Value == _MutexHandle.State {
+   internal borrowing func _wait(expected: _MutexHandle.State) {
+     #if _runtime(_multithreaded)
++    #if os(WASI)
++    if _swift_stdlib_wasilibc_use_busy_futex_get() != 0 {
++      // Note: On WebAssembly in a web browser, waiting on the main thread with
++      // `memory.atomic.wait32` is not allowed. When wasi-libc busy-futex mode
++      // is enabled, use bounded polling instead so `Mutex` remains usable on
++      // the main thread for `wasm32-unknown-wasip1-threads`.
++      var remaining: UInt32 = 1024
++      while remaining > 0 {
++        if load(ordering: .relaxed) != expected {
++          return
++        }
++        remaining &-= 1
++      }
++      return
++    }
++    #endif
+     _ = unsafe _swift_stdlib_wait(
+       on: .init(_rawAddress),
+       expected: expected.rawValue,
+-- 
+2.43.0
+

@@ -62,6 +62,9 @@ swift-experimental-string-processing at `swift-6.4.2-RELEASE`, wasi-libc at
   hung so when four threads first formatted dates at once); it now takes it
   by exchanging in `contended`, as a futex mutex does (upstream's main has
   the same code);
+- `swift/0009`: swiftlang/swift's c8b8cc9 (after 6.4.2): `Mutex` on wasm
+  polls rather than waits on a thread in wasi-libc's busy-wait mode (below);
+- `wasi-libc/`: the export `__wasilibc_thread_cannot_block` (below);
 - `llvm-project/`: llvm/llvm-project#168449 and libunwind's assembly left
   empty on wasm, which LLVM 21's libunwind needs (0002 applies them too, when
   they aren't already).
@@ -89,6 +92,20 @@ swift.org's toolchain's clang (21) there, as an installed toolchain has it:
 `-wasm-use-legacy-eh` is unknown to older ones (Ubuntu's clang 18 in Visor's
 agent image). sdk/build.sh puts the toolchain's `usr/bin` first for the
 threads target's builds.
+
+A web page's main thread can't block: `memory.atomic.wait32` traps there
+("Atomics.wait cannot be called in this context"), and every futex wait in
+wasi-libc (a `pthread_join`, a mutex or condition variable that has to
+wait) reaches it, as does a contended Swift `Mutex`. So a module linked with
+the threads target exports `__wasilibc_thread_cannot_block` (whenever it
+links wasi-libc's futex wait, `--gc-sections` or an export list
+notwithstanding), which a host calls on that thread right after
+instantiation, before `_initialize`. It turns on wasi-libc's busy-wait mode
+for that thread (wasi-libc's `__wasilibc_enable_futex_busywait_on_current_thread`,
+a flag in a Wasm global, so one each thread's instance): its futex waits poll
+the futex word, timeouts kept, and Swift's `Mutex` polls too (swift/0009).
+Every other thread (workers, WasmKit's threads, a command's main thread)
+waits as before. `sdk-check threads-clients` checks it (`page-thread`).
 
 rules_swift reads a bundle's one `swift-sdk.json` (its threads support,
 `swift.wasm_sdk(threads = True, url = …, sha256 = …)` beside the plain tag,
