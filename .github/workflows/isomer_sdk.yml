@@ -2,13 +2,14 @@ name: Isomer SDK
 # Isomer's Swift SDKs (sdk/build.sh): Android's (aarch64, x86_64 and armv7 in
 # one bundle) and WebAssembly's (wasm32-unknown-wasip1), each plain and -i18n
 # (FoundationInternationalization and the SDK's ICU in Foundation), and
-# WebAssembly's threads SDK (wasm-threads, plain: wasm32-unknown-wasip1-threads
-# beside wasm32-unknown-wasip1, its runtime built in the job from upstream's
-# sources and sdk/patches by sdk-check build-threads-runtime). Each
+# WebAssembly's threads SDKs (wasm-threads and wasm-threads-i18n:
+# wasm32-unknown-wasip1-threads beside wasm32-unknown-wasip1, its runtime
+# built in the job from upstream's sources and sdk/patches by sdk-check
+# build-threads-runtime, and for -i18n its ICU by build-threads-icu). Each
 # build checks its SDK (the client, and sdk/check's autolink, pairing and
 # undefined) and fails on any of them (sdk/README.md).
 #
-# - each push to an isomer-* branch: the five SDKs built and checked, kept
+# - each push to an isomer-* branch: the SDKs built and checked, kept
 #   as artifacts for a day.
 # - by hand (`run: release`, on the release branch, isomer-<Swift
 #   version>), as isomer's release runs are (AttilaTheFun/reviews'
@@ -80,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sdk: [android, android-i18n, wasm, wasm-i18n, wasm-exceptions, wasm-exceptions-i18n, wasm-threads]
+        sdk: [android, android-i18n, wasm, wasm-i18n, wasm-exceptions, wasm-exceptions-i18n, wasm-threads, wasm-threads-i18n]
     runs-on: ubuntu-24.04-arm
     # The image the builds were checked in (Swift's libraries, unzip, git):
     # ghcr.io/attilathefun/visor-agent:0.41.2.
