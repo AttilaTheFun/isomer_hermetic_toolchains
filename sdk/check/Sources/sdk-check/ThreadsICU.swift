@@ -59,10 +59,12 @@ struct BuildThreadsICU: ParsableCommand {
     var jobs: Int = ProcessInfo.processInfo.activeProcessorCount
 
     static let triple = "wasm32-unknown-wasip1-threads"
-    /// The threads toolset's C and C++ flags (sdk/build.sh's toolset.json)
-    /// but its exceptions: ICU is compiled without them, as swift.org's is.
+    /// The threads toolset's C++ flags (sdk/build.sh's toolset.json) but its
+    /// exceptions: ICU is compiled without them, as swift.org's is. (Its
+    /// CMake build defines _WASI_EMULATED_SIGNAL and _WASI_EMULATED_MMAN for
+    /// WASI itself.)
     static let cxxFlags = ["-matomics", "-mbulk-memory", "-mthread-model", "posix", "-pthread", "-ftls-model=local-exec",
-                           "-fno-exceptions", "-D_WASI_EMULATED_SIGNAL", "-D_WASI_EMULATED_MMAN"]
+                           "-fno-exceptions"]
 
     func run() throws {
         #if !os(Linux)
@@ -117,20 +119,19 @@ struct BuildThreadsICU: ParsableCommand {
         // wasm32-unknown-wasip1 (through corelibs Foundation's CMake): the
         // WASI system, the target triple, the sysroot, the compilers forced
         // (CMake can't link a test program without the runtime's libraries),
-        // a static library. Its project names Swift too, for its CMake
-        // exports alone: no Swift is compiled.
+        // a static library. Its project is C++ and names Swift too, for its
+        // CMake exports alone: no Swift is compiled.
         try stream(cmake, [
             "-G", "Ninja", "-S", source, "-B", build,
             "-DCMAKE_BUILD_TYPE=Release",
             "-DCMAKE_SYSTEM_NAME=WASI", "-DCMAKE_SYSTEM_PROCESSOR=wasm32",
-            "-DCMAKE_C_COMPILER=\(bin)/clang", "-DCMAKE_CXX_COMPILER=\(bin)/clang++",
+            "-DCMAKE_CXX_COMPILER=\(bin)/clang++",
             "-DCMAKE_Swift_COMPILER=\(bin)/swiftc",
-            "-DCMAKE_C_COMPILER_TARGET=\(Self.triple)", "-DCMAKE_CXX_COMPILER_TARGET=\(Self.triple)",
+            "-DCMAKE_CXX_COMPILER_TARGET=\(Self.triple)",
             "-DCMAKE_Swift_COMPILER_TARGET=\(Self.triple)",
-            "-DCMAKE_C_COMPILER_FORCED=TRUE", "-DCMAKE_CXX_COMPILER_FORCED=TRUE", "-DCMAKE_Swift_COMPILER_FORCED=TRUE",
+            "-DCMAKE_CXX_COMPILER_FORCED=TRUE", "-DCMAKE_Swift_COMPILER_FORCED=TRUE",
             "-DCMAKE_SYSROOT=\(sysroot)",
             "-DCMAKE_AR=\(bin)/llvm-ar", "-DCMAKE_RANLIB=\(bin)/llvm-ranlib",
-            "-DCMAKE_C_FLAGS=\(Self.cxxFlags.joined(separator: " "))",
             "-DCMAKE_CXX_FLAGS=\(Self.cxxFlags.joined(separator: " "))",
             "-DCMAKE_Swift_FLAGS=-sdk \(sysroot)",
             "-DBUILD_SHARED_LIBS=FALSE",
