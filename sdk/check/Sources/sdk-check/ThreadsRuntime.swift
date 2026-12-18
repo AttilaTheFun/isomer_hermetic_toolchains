@@ -44,7 +44,7 @@ struct BuildThreadsRuntime: ParsableCommand {
     @Option(help: "The release toolchain's usr/bin (swift, clang, llvm-*), the host compiler.")
     var bin: String
 
-    @Option(help: "sdk/patches: swift/*.patch (git format-patch, applied with `git am`) and llvm-project/*.patch (`git apply`).")
+    @Option(help: "sdk/patches: swift/*.patch (git format-patch, applied with `git am`), and llvm-project/*.patch and wasi-libc/*.patch (`git apply`).")
     var patches: String
 
     @Option(help: "Sources and build trees.")
@@ -105,12 +105,13 @@ struct BuildThreadsRuntime: ParsableCommand {
 
         let swiftPatches = try patchFiles(in: "\(patches)/swift")
         let llvmPatches = try patchFiles(in: "\(patches)/llvm-project")
+        let wasiLibcPatches = try patchFiles(in: "\(patches)/wasi-libc")
         guard !swiftPatches.isEmpty else { throw CheckFailure("no swift/*.patch in \(patches)") }
         let toolchain = try runChecked("\(bin)/swift", ["--version"]).split(separator: "\n").first.map(String.init) ?? ""
 
         // What the build is made of: the same inputs, the same runtime.
         var inputs = ["triple: \(triple)", "toolchain: \(toolchain)"] + Self.sources.map { "\($0.name) \($0.tag) \($0.commit)" }
-        for patch in swiftPatches + llvmPatches {
+        for patch in swiftPatches + llvmPatches + wasiLibcPatches {
             inputs.append("\(patch.dropFirst(patches.count + 1)) \(try sha256(of: patch))")
         }
         let stamp = inputs.joined(separator: "\n") + "\n"
@@ -153,6 +154,10 @@ struct BuildThreadsRuntime: ParsableCommand {
         for patch in llvmPatches {
             print("llvm-project: \((patch as NSString).lastPathComponent)")
             try stream("/usr/bin/env", ["git", "-C", "\(sourceRoot)/llvm-project", "apply", patch])
+        }
+        for patch in wasiLibcPatches {
+            print("wasi-libc: \((patch as NSString).lastPathComponent)")
+            try stream("/usr/bin/env", ["git", "-C", "\(sourceRoot)/wasi-libc", "apply", patch])
         }
 
         step("build", "the \(clangTriple) sysroot and the \(triple) stdlib (\(jobs) jobs)")
@@ -252,7 +257,7 @@ struct BuildThreadsRuntime: ParsableCommand {
             "",
             "sources:",
         ] + Self.sources.map { "  \($0.name) \($0.url) \($0.tag) \($0.commit)" }
-        info += ["", "patches (sha256):"] + inputs.filter { $0.hasPrefix("swift/") || $0.hasPrefix("llvm-project/") }.map { "  \($0)" }
+        info += ["", "patches (sha256):"] + inputs.filter { $0.hasPrefix("swift/") || $0.hasPrefix("llvm-project/") || $0.hasPrefix("wasi-libc/") }.map { "  \($0)" }
         info += threads ? [
             "",
             "flags: C/C++ for \(clangTriple): -matomics -mbulk-memory -mthread-model posix -pthread",

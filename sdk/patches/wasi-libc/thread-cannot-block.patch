@@ -1,0 +1,29 @@
+diff --git a/libc-top-half/musl/src/thread/wasi-threads/__wait.c b/libc-top-half/musl/src/thread/wasi-threads/__wait.c
+index 9484c0f..2ab4ac4 100644
+--- a/libc-top-half/musl/src/thread/wasi-threads/__wait.c
++++ b/libc-top-half/musl/src/thread/wasi-threads/__wait.c
+@@ -32,6 +32,24 @@ int __wasilibc_futex_wait_atomic_wait(volatile void *addr, int op, int val, int6
+     return 0;
+ }
+ 
++void __wasilibc_enable_futex_busywait_on_current_thread(void);
++
++// Marks the calling thread as one that can't block: a web page's main
++// thread, where memory.atomic.wait32 traps ("Atomics.wait cannot be called
++// in this context"). Its futex waits then poll the futex word instead of
++// waiting on it, honouring their timeouts (__wasilibc_busywait.c's mode, set
++// in a Wasm global of each instance, so of each thread); other threads wait
++// as before. A host calls it through the module's export, on that thread,
++// right after instantiation (before _initialize: it needs no libc state).
++// Defined here, beside the futex wait every blocking call goes through, so
++// that it is linked, and exported, whenever waits are, and it links the
++// busy-wait mode in with it.
++__attribute__((export_name("__wasilibc_thread_cannot_block")))
++void __wasilibc_thread_cannot_block(void)
++{
++    __wasilibc_enable_futex_busywait_on_current_thread();
++}
++
+ int __wasilibc_futex_wait(volatile void *addr, int op, int val, int64_t max_wait_ns)
+ {
+     if ((((intptr_t)addr) & 3) != 0) {

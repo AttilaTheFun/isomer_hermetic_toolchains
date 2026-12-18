@@ -16,6 +16,14 @@ import Foundation
 ///                   the main thread, called from Swift; and its object's EH
 ///                   instructions the standard proposal's alone (the
 ///                   toolset's -wasm-use-legacy-eh=false reached it)
+///   page-thread     a thread that can't block, as a web page's main thread
+///                   can't (memory.atomic.wait32 traps there): marked by the
+///                   module's export __wasilibc_thread_cannot_block (wasi-libc
+///                   patch), it joins a thread that sleeps 50 ms, times out a
+///                   condition wait and takes a Mutex a worker holds, all
+///                   without memory.atomic.wait32 (counted by a --wrap of
+///                   wasi-libc's wait, which an unmarked thread's join does
+///                   reach); and the export is in a command and in a reactor
 ///   i18n-threads    with --i18n (wasm-threads-i18n): FoundationInternationalization
 ///                   and ICU on four pthreads at once, from a cold start: dates,
 ///                   numbers and lists in four locales, each thread's answers
@@ -76,6 +84,8 @@ struct ThreadsClients: ParsableCommand {
             ("CxxStringCheck", "cxx-strings", ["strings: ok"]),
             // <csignal> with the toolset's own flags (_WASI_EMULATED_SIGNAL).
             ("SignalsCheck", "signals", ["signals: ok"]),
+            // A thread that can't block (sdk/patches/wasi-libc, swift/0009).
+            ("PageThreadCheck", "page-thread", ["page thread: ok"]),
         ] + (i18n ? [
             // FoundationInternationalization's ICU (sdk-check build-threads-icu) on four threads.
             ("I18nThreadsCheck", "i18n-threads", ["1 janvier 1970 | 1.234.567", "i18n threads: ok"]),
@@ -122,6 +132,23 @@ struct ThreadsClients: ParsableCommand {
         } else {
             failures.append("cxx-exception-instructions: no Throwing.cpp.o")
         }
+        // The export a host calls on its page's thread, in a command and in a
+        // reactor, each linked with the toolset (wasm-ld's --gc-sections).
+        for product in ["PageThreadCheck", "PageThreadReactor"] {
+            guard let program = FileManager.default.enumerator(atPath: scratch)?.compactMap({ $0 as? String })
+                .first(where: { $0.hasSuffix("/release/\(product).wasm") }) else {
+                failures.append("page-thread-export: \(product).wasm wasn't linked")
+                continue
+            }
+            let exports = try wasmExports("\(scratch)/\(program)")
+            let kind = exports.contains("_initialize") ? "reactor" : exports.contains("_start") ? "command" : "module"
+            if exports.contains("__wasilibc_thread_cannot_block") {
+                print("PASS page-thread-export (\(target)): __wasilibc_thread_cannot_block exported by \(product).wasm (\(kind))")
+            } else {
+                print("FAIL page-thread-export (\(target)): \(product).wasm (\(kind)) exports \(exports.joined(separator: ", "))")
+                failures.append("page-thread-export")
+            }
+        }
         if !failures.isEmpty { throw ExitCode.failure }
     }
 
@@ -145,6 +172,14 @@ struct ThreadsClients: ParsableCommand {
                 .target(name: "Signals"),
                 .executableTarget(name: "SignalsCheck", dependencies: ["Signals"],
                                   swiftSettings: [.swiftLanguageMode(.v5)], linkerSettings: stack),
+                // wasi-libc's futex wait wrapped, to count this program's memory.atomic.wait32s.
+                .target(name: "PageThread"),
+                .executableTarget(name: "PageThreadCheck", dependencies: ["PageThread"],
+                                  swiftSettings: [.swiftLanguageMode(.v5)],
+                                  linkerSettings: stack + [.unsafeFlags(["-Xlinker", "--wrap=__wasilibc_futex_wait_atomic_wait"])]),
+                // A reactor, as a web page instantiates one.
+                .executableTarget(name: "PageThreadReactor", swiftSettings: [.swiftLanguageMode(.v5)],
+                                  linkerSettings: [.unsafeFlags(["-Xclang-linker", "-mexec-model=reactor"])]),
                 // i18n
             ],
             cxxLanguageStandard: .cxx17
@@ -359,6 +394,145 @@ struct ThreadsClients: ParsableCommand {
         print(ran == 1 ? "signals: ok" : "signals: FAILED")
         exit(ran == 1 ? 0 : 1)
         """#),
+        ("Sources/PageThread/include/PageThread.h", #"""
+        #ifdef __cplusplus
+        extern "C" {
+        #endif
+
+        /// wasi-libc's export (sdk/patches/wasi-libc): the calling thread can't block.
+        void __wasilibc_thread_cannot_block(void);
+        /// 1 once the calling thread is marked (wasi-libc's busy-wait flag, a Wasm global).
+        int page_thread_marked(void);
+        /// How many memory.atomic.wait32s the calling thread has made in wasi-libc.
+        int page_thread_atomic_waits(void);
+        /// Creates a thread that sleeps 50 ms and returns 42, and joins it: its result.
+        long page_thread_join_sleeper(void);
+        /// The same on a new, unmarked thread: how many memory.atomic.wait32s its join made.
+        int page_thread_unmarked_join_waits(void);
+        /// A condition wait that times out after 20 ms: 1 if it did, after at least 20 ms.
+        int page_thread_timed_out(void);
+
+        #ifdef __cplusplus
+        }
+        #endif
+        """#),
+        ("Sources/PageThread/PageThread.c", #"""
+        #include "PageThread.h"
+
+        #include <errno.h>
+        #include <pthread.h>
+        #include <stdint.h>
+        #include <time.h>
+
+        static _Thread_local int atomic_waits;
+
+        // Every futex wait that would execute memory.atomic.wait32 (wasi-libc's
+        // busy-wait path calls it for an unmarked thread), counted per thread.
+        int __real___wasilibc_futex_wait_atomic_wait(volatile void *addr, int op, int val, int64_t max_wait_ns);
+        int __wrap___wasilibc_futex_wait_atomic_wait(volatile void *addr, int op, int val, int64_t max_wait_ns) {
+            atomic_waits++;
+            return __real___wasilibc_futex_wait_atomic_wait(addr, op, val, max_wait_ns);
+        }
+
+        int page_thread_atomic_waits(void) { return atomic_waits; }
+
+        int page_thread_marked(void) {
+            int value;
+            __asm__(".globaltype __wasilibc_use_busy_futex, i32\n"
+                    "global.get __wasilibc_use_busy_futex\n"
+                    "local.set %0\n" : "=r"(value));
+            return value;
+        }
+
+        static void *sleeper(void *arg) {
+            struct timespec duration = {0, 50 * 1000 * 1000};
+            nanosleep(&duration, 0);
+            return (void *)42;
+        }
+
+        long page_thread_join_sleeper(void) {
+            pthread_t thread;
+            if (pthread_create(&thread, 0, sleeper, 0) != 0) return -1;
+            void *result = 0;
+            if (pthread_join(thread, &result) != 0) return -2;
+            return (long)result;
+        }
+
+        static void *unmarked(void *arg) {
+            *(int *)arg = page_thread_join_sleeper() == 42 ? atomic_waits : -1;
+            return 0;
+        }
+
+        int page_thread_unmarked_join_waits(void) {
+            int waits = -1;
+            pthread_t thread;
+            if (pthread_create(&thread, 0, unmarked, &waits) != 0) return -1;
+            pthread_join(thread, 0);
+            return waits;
+        }
+
+        int page_thread_timed_out(void) {
+            static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+            static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+            struct timespec start, deadline, end;
+            clock_gettime(CLOCK_REALTIME, &start);
+            deadline = start;
+            deadline.tv_nsec += 20 * 1000 * 1000;
+            if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
+            pthread_mutex_lock(&mutex);
+            int status = pthread_cond_timedwait(&cond, &mutex, &deadline);
+            pthread_mutex_unlock(&mutex);
+            clock_gettime(CLOCK_REALTIME, &end);
+            int64_t elapsed = (int64_t)(end.tv_sec - start.tv_sec) * 1000000000 + (end.tv_nsec - start.tv_nsec);
+            return status == ETIMEDOUT && elapsed >= 20 * 1000 * 1000;
+        }
+        """#),
+        ("Sources/PageThreadCheck/main.swift", #"""
+        import PageThread
+        import Synchronization
+        import WASILibc
+        import wasi_pthread
+
+        // An unmarked thread's join reaches memory.atomic.wait32 (the count works).
+        let control = page_thread_unmarked_join_waits()
+        print("unmarked thread: its join made \(control) memory.atomic.wait32s")
+
+        // This thread can't block from here on, as a page's main thread can't.
+        __wasilibc_thread_cannot_block()
+        let before = page_thread_atomic_waits()
+        let joined = page_thread_join_sleeper()
+        let timedOut = page_thread_timed_out()
+
+        // A Mutex a worker holds for 50 ms, taken here (Swift's wait reads the same flag).
+        let mutex = Mutex(0)
+        let held = Atomic<Int>(0)
+        var worker = pthread_t(bitPattern: 0)
+        _ = pthread_create(&worker, nil, { _ in
+            mutex.withLock { value in
+                held.store(1, ordering: .sequentiallyConsistent)
+                usleep(50_000)
+                value += 1
+            }
+            return nil
+        }, nil)
+        while held.load(ordering: .sequentiallyConsistent) == 0 { sched_yield() }
+        let taken = mutex.withLock { value in value += 1; return value }
+        pthread_join(worker, nil)
+        let waits = page_thread_atomic_waits() - before
+
+        print("marked: \(page_thread_marked()), joined \(joined), timed out \(timedOut), mutex \(taken), memory.atomic.wait32s \(waits)")
+        let ok = control > 0 && page_thread_marked() == 1 && joined == 42 && timedOut == 1 && taken == 2 && waits == 0
+        print(ok ? "page thread: ok" : "page thread: FAILED")
+        exit(ok ? 0 : 1)
+        """#),
+        ("Sources/PageThreadReactor/main.swift", #"""
+        import Foundation
+
+        // A reactor that takes locks: its futex waits, and so the export, are linked.
+        let lock = NSLock()
+        lock.lock()
+        lock.unlock()
+        """#),
         ("Sources/CxxExceptionsCheck/main.swift", #"""
         import Throwing
         import WASILibc
@@ -446,4 +620,37 @@ struct ThreadsClients: ParsableCommand {
         exit(ok ? 0 : 1)
         """#),
     ]
+}
+
+/// The names a WebAssembly module exports (its export section, id 7).
+func wasmExports(_ path: String) throws -> [String] {
+    let bytes = [UInt8](try Data(contentsOf: URL(fileURLWithPath: path)))
+    var offset = 8  // magic and version
+    func leb() -> Int {
+        var result = 0, shift = 0
+        while offset < bytes.count {
+            let byte = bytes[offset]; offset += 1
+            result |= Int(byte & 0x7f) << shift
+            if byte & 0x80 == 0 { break }
+            shift += 7
+        }
+        return result
+    }
+    while offset < bytes.count {
+        let id = bytes[offset]; offset += 1
+        let size = leb()
+        let end = offset + size
+        if id == 7 {
+            var names: [String] = []
+            for _ in 0..<leb() {
+                let length = leb()
+                names.append(String(decoding: bytes[offset..<offset + length], as: UTF8.self))
+                offset += length + 1  // the name, then the kind
+                _ = leb()              // the index
+            }
+            return names
+        }
+        offset = end
+    }
+    return []
 }
