@@ -10,12 +10,15 @@ import Foundation
 /// build, as swift.org's build-script builds it for wasm32-unknown-wasip1.
 ///
 /// swift.org's wasm bundle has ICU for wasm32-unknown-wasip1 alone, compiled
-/// without atomics or bulk memory: wasm-ld refuses it in a `--shared-memory`
-/// link, so the threads target can't link it. This one is compiled with the
+/// without atomics or -pthread. wasm-ld takes its objects into a shared
+/// memory (they use no atomics or TLS, so none disallows it), but ICU's
+/// platform.h turns `U_HAVE_ATOMICS` off on WASI without `_REENTRANT`, and
+/// then its locks are nothing: umtx_lock and umtx_unlock are empty
+/// functions, its once-initializations plain flags, so two threads that
+/// format at once race in ICU's caches. This one is compiled with the
 /// threads toolset's flags (`-matomics -mbulk-memory -mthread-model posix
-/// -pthread -ftls-model=local-exec`), so its objects carry those features and
-/// `_REENTRANT` makes ICU's own platform.h turn on `U_HAVE_ATOMICS`: its
-/// mutexes and once-initializations (umutex) are libc++'s std::mutex and
+/// -pthread -ftls-model=local-exec`): `U_HAVE_ATOMICS` is on, and its mutexes
+/// and once-initializations (umutex) are libc++'s std::mutex and
 /// std::condition_variable, which the threads sysroot's libc++ builds on
 /// pthreads. Like swift.org's, it is compiled without C++ exceptions (ICU
 /// throws none) and carries ICU's data in the archive
@@ -165,8 +168,10 @@ struct BuildThreadsICU: ParsableCommand {
     }
 
     /// The archive is what the threads target needs: every member wasm,
-    /// ICU's data in it, its mutexes libc++'s (U_HAVE_ATOMICS), and the whole
-    /// of it linking into a shared memory, which swift.org's refuses.
+    /// ICU's data in it, its mutexes libc++'s (U_HAVE_ATOMICS: swift.org's
+    /// umtx_lock is an empty function), and the whole of it linking into a
+    /// shared memory with atomics (alone, swift.org's doesn't: "'atomics'
+    /// feature must be used in order to use shared memory").
     func check(out: String, sysroot: String, work: String) throws {
         step("icu check", out)
         let archive = "\(out)/swift_static/wasi/lib_FoundationICU.a"

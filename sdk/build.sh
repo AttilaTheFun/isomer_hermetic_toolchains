@@ -30,8 +30,8 @@
 #                    linked for it: android-i18n, wasm-i18n,
 #                    wasm-exceptions-i18n, wasm-threads-i18n (whose threads
 #                    target's ICU is built here, `sdk-check
-#                    build-threads-icu`: swift.org's has no atomics, which a
-#                    shared memory needs). Its archive is named for the
+#                    build-threads-icu`: swift.org's is built without
+#                    threads, its locks empty). Its archive is named for the
 #                    variant (…_android-i18n.artifactbundle.tar.gz); the
 #                    bundle inside is the plain one's name.
 #
@@ -471,8 +471,9 @@ tar -C "$REPO" --exclude=./.git --exclude=./.build --exclude=./.swiftpm -cf - . 
 echo "the package: $REPO, copied to $PACKAGE"
 # wasm-threads-i18n: ICU for the threads target, from swift-foundation-icu
 # (above) against the threads runtime's sysroot, with atomics and pthreads
-# (swift.org's ICU, wasm32-unknown-wasip1's, has neither, and wasm-ld
-# refuses it in a shared memory).
+# (swift.org's ICU, wasm32-unknown-wasip1's, has neither: it would link into
+# a shared memory, but its locks are empty functions, so threads that format
+# at once race in its caches).
 if [ $THREADS = 1 ] && [ $I18N = 1 ]; then
     THREADS_ICU="$WORK/threads-icu/out"
     "$SDK_CHECK" build-threads-icu --bin "$BIN" --source "$WORK/deps/swift-foundation-icu" --runtime "$THREADS_RUNTIME" \
