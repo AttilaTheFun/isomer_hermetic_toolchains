@@ -10,7 +10,7 @@ import FoundationNetworking
 /// own release runs do (its tools/ci/version_from_tags.sh and
 /// draft_release.sh): tag `isomer-<line>.<N>`, which publishing the draft in
 /// Reviews makes (no agent publishes a draft or makes a tag), on the run's
-/// commit, with the four SDKs and their .sha256 files.
+/// commit, with the SDKs and their .sha256 files.
 ///
 /// N is the version of a release already made on this commit (the same
 /// commit proposed again: its draft, found by its target_commitish, is
@@ -208,7 +208,7 @@ struct Draft: ParsableCommand {
             "",
             "The Android SDKs' minimum is API 23 (aarch64, x86_64 and armv7), the lowest triple of their swift-sdk.json.",
             "",
-            "The WebAssembly threads SDK (`…_wasm-threads`, plain: no ICU) targets wasm32-unknown-wasip1-threads: Swift's Concurrency on guest threads (swiftlang/swift#92018 on 6.4.2), C++ exceptions (the standard exnref proposal) in its libc++, and shared memory; its bundle also has the plain SDK's wasm32-unknown-wasip1 target. Its programs run on engines with WASI Threads and exception handling (WasmKit 0.5.0).",
+            "The WebAssembly threads SDKs (`…_wasm-threads`, plain, and `…_wasm-threads-i18n`, with FoundationInternationalization and an ICU built for the threads triple, its locks std::mutex) target wasm32-unknown-wasip1-threads: Swift's Concurrency on guest threads (swiftlang/swift#92018 on 6.4.2), C++ exceptions (the standard exnref proposal) in its libc++, and shared memory; each bundle also has the wasm32-unknown-wasip1 target of its variant. Their programs run on engines with WASI Threads and exception handling (WasmKit 0.5.0).",
             "",
             "The plain and -i18n WebAssembly SDKs have no C++ exceptions, so their programs run on every engine. The WebAssembly SDKs with C++ exceptions (`…_wasm-exceptions`, `…_wasm-exceptions-i18n`) have them on wasm32-unknown-wasip1, with the CxxStdlib overlay; every module built with them needs an engine with WebAssembly's exceptions (WasmKit 0.5.0, Chrome and Edge 137+, Firefox 131+, Safari 18.4+).",
             "",

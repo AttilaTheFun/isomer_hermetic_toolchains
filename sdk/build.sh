@@ -18,8 +18,7 @@
 #                    built from upstream's sources and sdk/patches by
 #                    `sdk-check build-threads-runtime` (swift.org publishes
 #                    none for 6.4.2), with Isomer's Foundation family for both
-#                    targets. Plain only: there is no ICU for the threads
-#                    triple. Its archive is …_wasm-threads.artifactbundle
+#                    targets. Its archive is …_wasm-threads.artifactbundle
 #                    .tar.gz; rules_swift registers it as a second wasm_sdk
 #                    tag, `threads = True`, and reads the threads target's
 #                    swift-sdk.json alone (rules_swift takes the one file of
@@ -28,9 +27,13 @@
 #   <any>-i18n       the same with FoundationInternationalization in
 #                    Foundation (dates, numbers, lists and measurements
 #                    formatted as on Apple's platforms) and the SDK's ICU
-#                    linked for it: android-i18n, wasm-i18n. Its archive is
-#                    named for the variant (…_android-i18n.artifactbundle
-#                    .tar.gz); the bundle inside is the plain one's name.
+#                    linked for it: android-i18n, wasm-i18n,
+#                    wasm-exceptions-i18n, wasm-threads-i18n (whose threads
+#                    target's ICU is built here, `sdk-check
+#                    build-threads-icu`: swift.org's is built without
+#                    threads, its locks empty). Its archive is named for the
+#                    variant (…_android-i18n.artifactbundle.tar.gz); the
+#                    bundle inside is the plain one's name.
 #
 # Runs on Linux (Ubuntu 24.04, arm64 or x86_64: a Shireworks container of
 # Visor's agent image, or GitHub's ubuntu-24.04 runner), never on a Mac's own
@@ -87,7 +90,8 @@
 # FoundationInternationalization is in only the -i18n variant, where
 # Foundation re-exports it and it autolinks the SDK's own ICU
 # (lib_FoundationICU.a and _foundation_unicode/, which every variant keeps as
-# swift.org ships them). Without it an app links no ICU at all: the plain SDK
+# swift.org ships them; the threads target, which swift.org's bundle hasn't,
+# has ICU only in wasm-threads-i18n, built for it here). Without it an app links no ICU at all: the plain SDK
 # is for apps that format nothing with Foundation, the -i18n one for those
 # that do (ICU's data is most of an app's size: tens of megabytes, which the
 # web's icu_locales trims).
@@ -96,17 +100,16 @@ umask 022
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 
-usage() { echo "usage: sdk/build.sh <android|android-aarch64|android-x86_64|android-armv7|wasm|wasm-exceptions>[-i18n]|wasm-threads [--out=DIR] [--work=DIR]" >&2; exit 2; }
+usage() { echo "usage: sdk/build.sh <android|android-aarch64|android-x86_64|android-armv7|wasm|wasm-exceptions|wasm-threads>[-i18n] [--out=DIR] [--work=DIR]" >&2; exit 2; }
 [ $# -ge 1 ] || usage
 TARGET=$1; shift
 # The variant: -i18n, FoundationInternationalization in Foundation.
 I18N=0
 case "$TARGET" in *-i18n) I18N=1; TARGET="${TARGET%-i18n}" ;; esac
 # The threads SDK: wasm's bundle with wasm32-unknown-wasip1-threads beside
-# its target (plain only).
+# its target (with -i18n, ICU built for it: sdk-check build-threads-icu).
 THREADS=0
 [ "$TARGET" != wasm-threads ] || THREADS=1
-[ $I18N = 0 ] || [ $THREADS = 0 ] || { echo "no -i18n threads SDK: ICU isn't built for wasm32-unknown-wasip1-threads" >&2; exit 2; }
 # C++ exceptions on wasm32-unknown-wasip1: its runtime built here, its C++
 # runtimes and every module that links them taking WebAssembly exceptions
 # (the exnref proposal), with the CxxStdlib overlay. The wasm-exceptions
@@ -170,7 +173,9 @@ esac
 # download is), or with -i18n after the platform. rules_swift finds the
 # bundle inside by its one .artifactbundle directory, whatever the archive's
 # name, so the directory keeps swift.org's.
-if [ $EXCEPTIONS = 1 ] && [ $THREADS = 0 ] && [ $I18N = 1 ]; then
+if [ $THREADS = 1 ] && [ $I18N = 1 ]; then
+    ARCHIVE_NAME="${BUNDLE%.artifactbundle}-threads-i18n.artifactbundle.tar.gz"
+elif [ $EXCEPTIONS = 1 ] && [ $THREADS = 0 ] && [ $I18N = 1 ]; then
     ARCHIVE_NAME="${BUNDLE%.artifactbundle}-exceptions-i18n.artifactbundle.tar.gz"
 elif [ $EXCEPTIONS = 1 ] && [ $THREADS = 0 ]; then
     ARCHIVE_NAME="${BUNDLE%.artifactbundle}-exceptions.artifactbundle.tar.gz"
@@ -464,6 +469,16 @@ PACKAGE="$WORK/package/swift-foundation"
 rm -rf "$WORK/package"; mkdir -p "$PACKAGE"
 tar -C "$REPO" --exclude=./.git --exclude=./.build --exclude=./.swiftpm -cf - . | tar -C "$PACKAGE" -xf -
 echo "the package: $REPO, copied to $PACKAGE"
+# wasm-threads-i18n: ICU for the threads target, from swift-foundation-icu
+# (above) against the threads runtime's sysroot, with atomics and pthreads
+# (swift.org's ICU, wasm32-unknown-wasip1's, has neither: it would link into
+# a shared memory, but its locks are empty functions, so threads that format
+# at once race in its caches).
+if [ $THREADS = 1 ] && [ $I18N = 1 ]; then
+    THREADS_ICU="$WORK/threads-icu/out"
+    "$SDK_CHECK" build-threads-icu --bin "$BIN" --source "$WORK/deps/swift-foundation-icu" --runtime "$THREADS_RUNTIME" \
+        --work "$WORK/threads-icu" --out "$THREADS_ICU"
+fi
 
 # --- prune ----------------------------------------------------------------------
 
@@ -481,6 +496,13 @@ if [ $THREADS = 1 ]; then
     THREADS_DIR="$WASM_SDK_DIR/wasm32-unknown-wasip1-threads"
     cp -a "$THREADS_RUNTIME" "$THREADS_DIR"
     rm -f "$THREADS_DIR/.inputs"
+    # -i18n: its ICU where swift.org's wasip1 target has its own, in the
+    # static resources (lib_FoundationICU.a in wasi/, _foundation_unicode/).
+    if [ $I18N = 1 ]; then
+        cp -a "$THREADS_ICU/swift_static/." "$THREADS_DIR/swift.xctoolchain/usr/lib/swift_static/"
+        cp "$THREADS_ICU/ICU-BUILD-INFO.txt" "$THREADS_DIR/"
+        echo "  in: the threads target's ICU (lib_FoundationICU.a $(human "$(size_of "$THREADS_ICU/swift_static/wasi/lib_FoundationICU.a")"), _foundation_unicode/)"
+    fi
     mv "$WASM_SDK_DIR/wasm32-unknown-wasip1/swift-sdk.json" "$WASM_SDK_DIR/wasm32-unknown-wasip1/wasip1-swift-sdk.json"
     cat > "$THREADS_DIR/swift-sdk.json" <<'JSON'
 {
@@ -895,7 +917,7 @@ step pack
 # anything else (CI's workflow, sdk/check, the README) leaves the bundle,
 # and its checksum, as they were.
 EPOCH="${SOURCE_DATE_EPOCH:-$(git -C "$REPO" log -1 --format=%ct -- Package.swift Sources Isomer sdk/build.sh sdk/patches \
-    sdk/check/Sources/sdk-check/ThreadsRuntime.swift 2>/dev/null || true)}"
+    sdk/check/Sources/sdk-check/ThreadsRuntime.swift sdk/check/Sources/sdk-check/ThreadsICU.swift 2>/dev/null || true)}"
 [ -n "$EPOCH" ] || { echo "no commit time: set SOURCE_DATE_EPOCH" >&2; exit 1; }
 ARCHIVE="$OUT/$ARCHIVE_NAME"
 rm -f "$ARCHIVE" "$ARCHIVE.sha256"
@@ -1376,8 +1398,11 @@ EOF
     # with the bundle's toolset and run with WASI Threads (sdk-check
     # threads-clients).
     if [ "$arch" = wasm32-threads ]; then
+        # (-i18n: also ICU's formatting on four threads at once.)
+        i18n_flag=()
+        [ $I18N = 0 ] || i18n_flag=(--i18n)
         "$SDK_CHECK" threads-clients --bin "$BIN" --swift-sdks-path "$CHECK_SDKS" --swift-sdk "$(swift_sdk_of "$arch")" \
-            --target "$TRIPLE" --wasmkit "$WASMKIT" --work "$WORK/threads-clients"
+            --target "$TRIPLE" --wasmkit "$WASMKIT" --work "$WORK/threads-clients" "${i18n_flag[@]}"
     fi
 
     # sdk-check (sdk/check): autolink, pairing and undefined, over every

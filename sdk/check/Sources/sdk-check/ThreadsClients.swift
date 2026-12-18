@@ -16,6 +16,10 @@ import Foundation
 ///                   the main thread, called from Swift; and its object's EH
 ///                   instructions the standard proposal's alone (the
 ///                   toolset's -wasm-use-legacy-eh=false reached it)
+///   i18n-threads    with --i18n (wasm-threads-i18n): FoundationInternationalization
+///                   and ICU on four pthreads at once, from a cold start: dates,
+///                   numbers and lists in four locales, each thread's answers
+///                   the main thread's afterwards
 struct ThreadsClients: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "threads-clients",
@@ -40,13 +44,18 @@ struct ThreadsClients: ParsableCommand {
     @Option(help: "Where the packages are written and built (replaced).")
     var work: String
 
+    @Flag(help: "The bundle is -i18n: also format with ICU on four threads at once (i18n-threads).")
+    var i18n = false
+
     func run() throws {
         try? FileManager.default.removeItem(atPath: work)
         let package = URL(fileURLWithPath: work).appendingPathComponent("ThreadsClients")
-        for (path, contents) in Self.files {
+        for (path, contents) in Self.files + (i18n ? Self.i18nFiles : []) {
             let url = package.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try contents.write(to: url, atomically: true, encoding: .utf8)
+            // The i18n target is in the manifest only with --i18n.
+            let text = contents.replacingOccurrences(of: "        // i18n\n", with: i18n ? Self.i18nTarget : "")
+            try text.write(to: url, atomically: true, encoding: .utf8)
         }
         let scratch = package.appendingPathComponent(".build").path
         print("building \(package.path) for \(swiftSDK)")
@@ -67,7 +76,10 @@ struct ThreadsClients: ParsableCommand {
             ("CxxStringCheck", "cxx-strings", ["strings: ok"]),
             // <csignal> with the toolset's own flags (_WASI_EMULATED_SIGNAL).
             ("SignalsCheck", "signals", ["signals: ok"]),
-        ]
+        ] + (i18n ? [
+            // FoundationInternationalization's ICU (sdk-check build-threads-icu) on four threads.
+            ("I18nThreadsCheck", "i18n-threads", ["1 janvier 1970 | 1.234.567", "i18n threads: ok"]),
+        ] : [])
         for (product, check, expected) in checks {
             guard let program = FileManager.default.enumerator(atPath: scratch)?
                 .compactMap({ $0 as? String })
@@ -133,6 +145,7 @@ struct ThreadsClients: ParsableCommand {
                 .target(name: "Signals"),
                 .executableTarget(name: "SignalsCheck", dependencies: ["Signals"],
                                   swiftSettings: [.swiftLanguageMode(.v5)], linkerSettings: stack),
+                // i18n
             ],
             cxxLanguageStandard: .cxx17
         )
@@ -353,6 +366,84 @@ struct ThreadsClients: ParsableCommand {
         let caught = throwing_threads()
         print(caught == 2 ? "exceptions: ok" : "exceptions: FAILED (\(caught))")
         exit(caught == 2 ? 0 : 1)
+        """#),
+    ]
+
+    /// The i18n check's target, in place of the manifest's `// i18n` line.
+    static let i18nTarget = """
+            .executableTarget(name: "I18nThreadsCheck", swiftSettings: [.swiftLanguageMode(.v5)], linkerSettings: stack),
+
+    """
+
+    static let i18nFiles: [(String, String)] = [
+        ("Sources/I18nThreadsCheck/main.swift", #"""
+        import Foundation
+        import WASILibc
+        import wasi_pthread
+
+        // Dates, numbers and lists formatted with FoundationInternationalization
+        // (ICU) in four locales: the same answers whichever thread asks.
+        let locales = ["fr_FR", "de_DE", "ja_JP", "es_ES"]
+        let utc = TimeZone(identifier: "UTC")!
+        func formatted(_ identifier: String) -> String {
+            let locale = Locale(identifier: identifier)
+            let date = Date(timeIntervalSince1970: 0)
+                .formatted(Date.FormatStyle(date: .long, time: .omitted, locale: locale, timeZone: utc))
+            let number = 1234567.formatted(.number.locale(locale))
+            let list = ["a", "b", "c"].formatted(.list(type: .and).locale(locale))
+            return "\(date) | \(number) | \(list)"
+        }
+
+        /// Each thread's answers, rounds of every locale in its own order.
+        final class Answers: @unchecked Sendable {
+            let lock = NSLock()
+            var byThread: [Int: [String: Set<String>]] = [:]
+            func add(_ thread: Int, _ locale: String, _ answer: String) {
+                lock.lock(); byThread[thread, default: [:]][locale, default: []].insert(answer); lock.unlock()
+            }
+        }
+        final class Work {
+            let index: Int
+            let answers: Answers
+            init(_ index: Int, _ answers: Answers) { self.index = index; self.answers = answers }
+        }
+
+        // ICU cold: the threads are the first to format, all at once.
+        let answers = Answers()
+        var threads: [pthread_t?] = []
+        for index in 0..<4 {
+            var thread = pthread_t(bitPattern: 0)
+            let context = Unmanaged.passRetained(Work(index, answers)).toOpaque()
+            let status = pthread_create(&thread, nil, { context in
+                let work = Unmanaged<Work>.fromOpaque(context!).takeRetainedValue()
+                for round in 0..<8 {
+                    for offset in 0..<locales.count {
+                        let locale = locales[(work.index + round + offset) % locales.count]
+                        work.answers.add(work.index, locale, formatted(locale))
+                    }
+                }
+                return nil
+            }, context)
+            precondition(status == 0, "pthread_create: \(status)")
+            threads.append(thread)
+        }
+        for thread in threads { pthread_join(thread, nil) }
+
+        // Then the main thread's own, which every thread's must be.
+        var ok = answers.byThread.count == 4
+        for locale in locales {
+            let expected = formatted(locale)
+            print("\(locale): \(expected)")
+            for (thread, byLocale) in answers.byThread.sorted(by: { $0.key < $1.key }) where byLocale[locale] != [expected] {
+                print("thread \(thread), \(locale): \(byLocale[locale].map { $0.sorted().joined(separator: " / ") } ?? "none")")
+                ok = false
+            }
+        }
+        let date = Date(timeIntervalSince1970: 0)
+            .formatted(Date.FormatStyle(date: .long, time: .omitted, locale: Locale(identifier: "fr_FR"), timeZone: utc))
+        print("\(date) | \(1234567.formatted(.number.locale(Locale(identifier: "de_DE"))))")
+        print(ok ? "i18n threads: ok" : "i18n threads: FAILED")
+        exit(ok ? 0 : 1)
         """#),
     ]
 }

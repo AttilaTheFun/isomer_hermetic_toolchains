@@ -4,7 +4,7 @@ swift.org's Swift SDKs for Android and WebAssembly with corelibs Foundation
 taken out and Isomer's Foundation family put in (docs/hermetic_toolchains.md
 in AttilaTheFun/isomer says why and how a consumer registers them).
 `sdk/build.sh <sdk>` builds one in a Linux container; CI
-(.github/workflows/isomer_sdk.yml) builds and checks all five on each push
+(.github/workflows/isomer_sdk.yml) builds and checks them all on each push
 to an `isomer-*` branch.
 
 | SDK | archive | minimum |
@@ -16,6 +16,7 @@ to an `isomer-*` branch.
 | WebAssembly with C++ exceptions, plain | `swift-6.4.2-RELEASE_wasm-exceptions.artifactbundle.tar.gz` | wasm32-unknown-wasip1, engines with WebAssembly exceptions |
 | WebAssembly with C++ exceptions, -i18n | `swift-6.4.2-RELEASE_wasm-exceptions-i18n.artifactbundle.tar.gz` | wasm32-unknown-wasip1, engines with WebAssembly exceptions |
 | WebAssembly threads, plain | `swift-6.4.2-RELEASE_wasm-threads.artifactbundle.tar.gz` | wasm32-unknown-wasip1-threads (and wasm32-unknown-wasip1) |
+| WebAssembly threads, -i18n | `swift-6.4.2-RELEASE_wasm-threads-i18n.artifactbundle.tar.gz` | wasm32-unknown-wasip1-threads (and wasm32-unknown-wasip1) |
 
 ## C++ exceptions on WebAssembly
 
@@ -54,6 +55,13 @@ swift-experimental-string-processing at `swift-6.4.2-RELEASE`, wasi-libc at
 - `swift/0004`: build-script's `--build-wasi-threads-stdlib-only` (the
   sysroot and the threads stdlib, not the plain stdlib or the Swift SDK
   product);
+- `swift/0008`: Synchronization's `Mutex` on wasm without a lost wakeup: a
+  waiter woken from its wait took the mutex as `locked` rather than
+  `contended`, so with a second waiter asleep the next unlock woke nobody
+  and that waiter slept forever, the mutex unlocked (Foundation's caches
+  hung so when four threads first formatted dates at once); it now takes it
+  by exchanging in `contended`, as a futex mutex does (upstream's main has
+  the same code);
 - `llvm-project/`: llvm/llvm-project#168449 and libunwind's assembly left
   empty on wasm, which LLVM 21's libunwind needs (0002 applies them too, when
   they aren't already).
@@ -86,11 +94,34 @@ rules_swift reads a bundle's one `swift-sdk.json` (its threads support,
 `swift.wasm_sdk(threads = True, url = …, sha256 = …)` beside the plain tag,
 reads it and its toolset), so in this bundle the wasip1 target's is
 `wasip1-swift-sdk.json`; SwiftPM takes either by its artifact id,
-`swift-6.4.2-RELEASE_wasm` or `swift-6.4.2-RELEASE_wasm-threads`. It is plain
-only: swift.org's ICU has no atomics, and none is built for the threads
-triple. Its programs need an engine with WASI Threads and exception handling
-(WasmKit 0.5.0's `run --wasi-threads`; the toolchain's own wasmkit, 0.3.1,
-rejects shared memory).
+`swift-6.4.2-RELEASE_wasm` or `swift-6.4.2-RELEASE_wasm-threads`. Its
+programs need an engine with WASI Threads and exception handling (WasmKit
+0.5.0's `run --wasi-threads`; the toolchain's own wasmkit, 0.3.1, rejects
+shared memory).
+
+`sdk/build.sh wasm-threads-i18n` is to `wasm-threads` as `wasm-i18n` is to
+`wasm`: FoundationInternationalization in Foundation on both targets, with
+ICU. Its wasip1 target keeps swift.org's ICU, as wasm-i18n does. swift.org
+has none for the threads triple, and its wasip1 one won't do there: compiled
+without `-pthread`, its objects use no atomics, so wasm-ld would take them
+into a shared memory, but ICU's platform.h turns `U_HAVE_ATOMICS` off on
+WASI without `_REENTRANT`, which leaves its locks empty functions
+(`umtx_lock`, `umtx_unlock`) and its once-initializations plain flags:
+threads that format at once would race in ICU's caches. So `sdk-check
+build-threads-icu` builds swift-foundation-icu (swift-foundation's
+dependency, at `swift-6.4.2-RELEASE`, the deps step's checkout) for the
+threads triple, with its CMake build as swift.org's build-script builds it
+for wasip1, against the threads runtime's sysroot and with the threads
+toolset's flags but exceptions (`-matomics -mbulk-memory -mthread-model
+posix -pthread -ftls-model=local-exec -fno-exceptions`: ICU throws nothing,
+and swift.org's is built so too). Its mutexes are then libc++'s std::mutex
+on pthreads. ICU's data is in the archive (`icudt76_dat`, from
+icu_packaged_data.cpp), as in swift.org's, so a program reads no data file.
+`lib_FoundationICU.a` and `_foundation_unicode/` go in the threads target's
+static resources where swift.org's wasip1 target has them, with
+`ICU-BUILD-INFO.txt` beside its `BUILD-INFO.txt`; the build is kept while its
+inputs (the source's commit, the toolchain, the runtime's inputs, the flags)
+are the same.
 
 ## Dispatch on wasm
 
@@ -197,13 +228,19 @@ Every SDK build checks its bundle before it is packed for release
 - **Foundation's tests**, on wasm (but the threads target, whose runtime
   has no swift-testing): `Isomer/Tests/FoundationTests` built against the
   bundle and run under WasmKit (the formatters, above);
-- **the threads target's**, in the threads SDK, under WasmKit 0.5.0 with
-  WASI Threads: the client and the C++ interop client, and `sdk-check
+- **the threads target's**, in the threads SDKs, under WasmKit 0.5.0 with
+  WASI Threads: the client and the C++ interop client (with -i18n, the
+  client's French date and German number too), and `sdk-check
   threads-clients`: a TaskGroup of 64 tasks on a task executor over four
   pthreads, with Foundation on each, and C++ throwing and catching on four
-  `std::thread`s, both packages built by SwiftPM with the bundle's toolset;
-  and `sdk-check build-threads-runtime`'s own: every object wasm, the C++
-  runtimes' exception and thread symbols, no legacy EH instruction;
+  `std::thread`s, both packages built by SwiftPM with the bundle's toolset
+  (with -i18n, `--i18n`: dates, numbers and lists in four locales formatted
+  on four pthreads at once from a cold ICU, each thread's answers the main
+  thread's); `sdk-check build-threads-runtime`'s own: every object wasm, the
+  C++ runtimes' exception and thread symbols, no legacy EH instruction; and
+  with -i18n `sdk-check build-threads-icu`'s: every member wasm, ICU's data
+  in the archive, its mutexes libc++'s, the whole archive linked into a
+  shared memory;
 - **sdk-check** (`sdk/check`, a Swift program the same toolchain builds),
   for each architecture and each Swift module the build made:
   - `autolink`: `import M` autolinks `-lM`, and every library an import
@@ -224,7 +261,7 @@ step shows the arguments for each platform.
 
 As isomer's own (AttilaTheFun/reviews' docs/RELEASE_PROCESS.md): a release
 run, isomer_sdk.yml dispatched by hand with `run: release` on the release
-branch (`isomer-<Swift version>`), builds and checks the four SDKs, then
+branch (`isomer-<Swift version>`), builds and checks the SDKs, then
 builds a consumer against them as an app fetches them, by URL and sha256:
 isomer main's tests/sdk_consumer and tools/ci/sdk_smoke, the SDKs served
 from the job (a draft's assets need a token to download), plain and -i18n at
@@ -257,7 +294,7 @@ are built each time. Then `sdk-check draft` drafts the release:
   the highest published `isomer-<Swift version>.N` release or tag: a draft
   is no release, so an unpublished draft of another commit is replaced by
   this one, under its version;
-- its assets, the five SDKs and their `.sha256` files, and the run's proof:
+- its assets, the SDKs and their `.sha256` files, and the run's proof:
   `proof.zip` (Reviews' format 2, `sdk-check proof`: a `tests` item for each
   SDK's targets, `check-<bundle>-<arch>`, each consumer cell,
   `smoke-<variant>-api<N>`, and each emulator cell,

@@ -20,9 +20,11 @@ struct SDKCheck: ParsableCommand {
                          oldest supported level (Android's API, WASI's libc)
             For the threads SDK (sdk/build.sh wasm-threads): build-threads-runtime,
             the wasm32-unknown-wasip1-threads runtime from upstream's sources and
-            sdk/patches; threads-clients, a TaskGroup over threads and C++
-            exceptions across std::threads, built with SwiftPM against the
-            bundle and run under WasmKit with WASI Threads.
+            sdk/patches; build-threads-icu (wasm-threads-i18n), swift-foundation-icu
+            for that target, with atomics and pthreads; threads-clients, a
+            TaskGroup over threads and C++ exceptions across std::threads (and
+            with --i18n, ICU formatting on four threads), built with SwiftPM
+            against the bundle and run under WasmKit with WASI Threads.
             And for a release run: version, the version its draft will be; proof,
             its proof.zip (Reviews' format 2); and draft, the release drafted with
             the SDKs and the proof.
@@ -32,7 +34,7 @@ struct SDKCheck: ParsableCommand {
             unpacked and run (wineboot, cmd, an arm64 hello world, Notepad's
             window); wine-proof, its proof.zip; wine-draft, the draft on main.
             """,
-        subcommands: [Autolink.self, Pairing.self, Undefined.self, BuildThreadsRuntime.self, ThreadsClients.self,
+        subcommands: [Autolink.self, Pairing.self, Undefined.self, BuildThreadsRuntime.self, BuildThreadsICU.self, ThreadsClients.self,
                       Version.self, Proof.self, Draft.self,
                       WineBuild.self, WineCheck.self, WineProof.self, WineDraft.self]
     )

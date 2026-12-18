@@ -122,7 +122,7 @@ struct BuildThreadsRuntime: ParsableCommand {
         }
 
         step("tools")
-        try ensureTools()
+        try ensureBuildTools()
 
         step("sources")
         let sourceRoot = "\(work)/src"
@@ -325,23 +325,23 @@ struct BuildThreadsRuntime: ParsableCommand {
         return try FileManager.default.contentsOfDirectory(atPath: directory)
             .filter { $0.hasSuffix(".patch") }.sorted().map { "\(directory)/\($0)" }
     }
+}
 
-    /// cmake, ninja, python3 and git, from apt when missing (as root, or
-    /// with sudo).
-    func ensureTools() throws {
-        let missing = ["cmake", "ninja", "python3", "git"].filter { which($0) == nil }
-        if !missing.isEmpty {
-            print("installing \(missing.joined(separator: ", "))")
-            let sudo = try runChecked("/usr/bin/env", ["id", "-u"]).trimmingCharacters(in: .whitespacesAndNewlines) == "0" ? [] : ["sudo"]
-            var environment = ProcessInfo.processInfo.environment
-            environment["DEBIAN_FRONTEND"] = "noninteractive"
-            try stream("/usr/bin/env", sudo + ["apt-get", "update", "-qq"], environment: environment)
-            try stream("/usr/bin/env", sudo + ["apt-get", "install", "-y", "-qq", "cmake", "ninja-build", "python3", "git"],
-                       environment: environment)
-        }
-        print(try runChecked("/usr/bin/env", ["cmake", "--version"]).split(separator: "\n").first.map(String.init) ?? "cmake")
-        print("ninja \(try runChecked("/usr/bin/env", ["ninja", "--version"]).trimmingCharacters(in: .whitespacesAndNewlines))")
+/// cmake, ninja, python3 and git, from apt when missing (as root, or
+/// with sudo).
+func ensureBuildTools() throws {
+    let missing = ["cmake", "ninja", "python3", "git"].filter { which($0) == nil }
+    if !missing.isEmpty {
+        print("installing \(missing.joined(separator: ", "))")
+        let sudo = try runChecked("/usr/bin/env", ["id", "-u"]).trimmingCharacters(in: .whitespacesAndNewlines) == "0" ? [] : ["sudo"]
+        var environment = ProcessInfo.processInfo.environment
+        environment["DEBIAN_FRONTEND"] = "noninteractive"
+        try stream("/usr/bin/env", sudo + ["apt-get", "update", "-qq"], environment: environment)
+        try stream("/usr/bin/env", sudo + ["apt-get", "install", "-y", "-qq", "cmake", "ninja-build", "python3", "git"],
+                   environment: environment)
     }
+    print(try runChecked("/usr/bin/env", ["cmake", "--version"]).split(separator: "\n").first.map(String.init) ?? "cmake")
+    print("ninja \(try runChecked("/usr/bin/env", ["ninja", "--version"]).trimmingCharacters(in: .whitespacesAndNewlines))")
 }
 
 /// A step's heading, as sdk/build.sh prints its own.
