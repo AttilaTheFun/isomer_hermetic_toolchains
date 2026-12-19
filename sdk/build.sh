@@ -908,6 +908,26 @@ for arch in "${ARCHES[@]}"; do
     NEW_STATIC_BYTES[$arch]="$(du -sb "$OS_DIR" | cut -f1)"
 done
 
+# Swift's reverse C++ interop on wasm: a Swift module's generated header
+# includes <swiftToCxx/_SwiftCxxInteroperability.h>, which it looks for on
+# the include path, then relative to clang's resource directory
+# (<resource dir>/include/../../../swift/swiftToCxx). A wasm build's clang
+# takes its resource directory from this bundle
+# (swift.xctoolchain/usr/lib/swift_static/clang), where swift.org's bundle
+# has none of them, so the C++ fails ("expected '{'" after
+# `namespace swift SWIFT_PRIVATE_ATTR`). They go beside it, in
+# swift.xctoolchain/usr/lib/swift/swiftToCxx: the toolchain's own (the
+# compiler that writes the header), 32 KB a target.
+if [ "$PLATFORM" = wasi ]; then
+    for xctoolchain in "$PRUNED/$BUNDLE/swift-$SWIFT_VERSION-RELEASE_wasm"/*/swift.xctoolchain; do
+        [ -d "$TOOLCHAIN/usr/lib/swift/swiftToCxx" ] || { echo "the toolchain has no usr/lib/swift/swiftToCxx" >&2; exit 1; }
+        mkdir -p "$xctoolchain/usr/lib/swift"
+        rm -rf "$xctoolchain/usr/lib/swift/swiftToCxx"
+        cp -a "$TOOLCHAIN/usr/lib/swift/swiftToCxx" "$xctoolchain/usr/lib/swift/"
+        echo "in: $(basename "$(dirname "$xctoolchain")")/swift.xctoolchain/usr/lib/swift/swiftToCxx (the toolchain's C++ interop headers)"
+    done
+fi
+
 # --- pack -----------------------------------------------------------------------
 
 step pack

@@ -34,6 +34,19 @@ with WebAssembly's exceptions: WasmKit 0.5.0, Chrome and Edge 137+, Firefox
 131+, Safari 18.4+. The threads SDK has them too (its threads target needs
 them), on both its targets.
 
+## C++ calling Swift on WebAssembly
+
+C++ that includes a Swift module's generated header (Swift's reverse C++
+interop) needs Swift's `swiftToCxx` headers
+(`<swiftToCxx/_SwiftCxxInteroperability.h>`). They come with the Swift
+toolchain, not with swift.org's Swift SDKs, and the generated header looks for
+them relative to clang's resource directory. A wasm build's clang takes its
+resource directory from the SDK, so every wasm target here carries the
+toolchain's own copy in `swift.xctoolchain/usr/lib/swift/swiftToCxx`, beside
+the resource directory (`…/usr/lib/swift_static/clang`). Such C++ then builds
+for wasm with no include path of its own. That is 32 KB a target, and none
+on Android: the NDK's clang has its own resource directory.
+
 ## The threads SDK
 
 `sdk/build.sh wasm-threads` makes a third wasm bundle: the plain wasm SDK's
