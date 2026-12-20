@@ -281,7 +281,7 @@ jobs:
       # KVM): its FoundationNetworking links libcurl, whose development
       # package the runner's image hasn't.
       - name: The tool's libcurl
-        run: sudo apt-get install -y -qq libcurl4-openssl-dev > /dev/null
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev > /dev/null
       # sdk_smoke's build (its disk cache) and its downloads, by isomer's
       # graph and the runner's image (its compilers and libraries are the
       # build's), set up by isomer's tools/ci/ci_bazel.sh (the header).
