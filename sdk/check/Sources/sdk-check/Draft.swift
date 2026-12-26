@@ -6,7 +6,7 @@ import FoundationNetworking
 #endif
 
 /// The draft release a release run makes (isomer_sdk.yml's `run: release`,
-/// dispatched by hand on an `isomer-<Swift version>` branch), as isomer's
+/// dispatched by hand on `isomer-<Swift version>`), as isomer's
 /// own release runs do (its tools/ci/version_from_tags.sh and
 /// draft_release.sh): tag `isomer-<line>.<N>`, which publishing the draft in
 /// Reviews makes (no agent publishes a draft or makes a tag), on the run's
@@ -221,7 +221,7 @@ struct Draft: ParsableCommand {
             lines += ["", "The run's results:", ""] + results.map { "- \($0)" }
         }
         if let proof {
-            lines += ["", "The proof, `proof.zip` (Reviews' format 2): \(proof.items) tests items (each SDK's targets, the consumer's cells, the emulator's), \(proof.tests) checks, all passed, each with its job's log\(proof.diff == nil ? "" : "; `proof-diff.json` compares it with the release before")."]
+            lines += ["", "The proof, `proof.zip` (Reviews' format 2): \(proof.items) tests items (each SDK's targets, the consumer's cells, its APK's runs), \(proof.tests) checks, all passed, each with its log\(proof.diff == nil ? "" : "; `proof-diff.json` compares it with the release before")."]
         }
         lines += ["", "## SHA-256", "", "| SDK | SHA-256 |", "| --- | --- |"]
         lines += built.map { "| `\($0.name)` | `\($0.sha256)` |" }
