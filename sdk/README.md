@@ -4,8 +4,9 @@ swift.org's Swift SDKs for Android and WebAssembly with corelibs Foundation
 taken out and Isomer's Foundation family put in (docs/hermetic_toolchains.md
 in AttilaTheFun/isomer says why and how a consumer registers them).
 `sdk/build.sh <sdk>` builds one in a Linux container; CI
-(.github/workflows/isomer_sdk.yml) builds and checks them all on each push
-to an `isomer-*` branch.
+(.github/workflows/isomer_sdk.yml) builds and checks three of them on a pull
+request (its `pr` job), and all of them on each push to an `isomer-*` branch
+(`main`) and for a release (`release`).
 
 | SDK | archive | minimum |
 | --- | --- | --- |
@@ -291,33 +292,31 @@ step shows the arguments for each platform.
 
 As isomer's own (AttilaTheFun/reviews' docs/RELEASE_PROCESS.md): a release
 run, isomer_sdk.yml dispatched by hand with `run: release` on the release
-branch (`isomer-<Swift version>`), builds and checks the SDKs, then
+branch (`isomer-6.4.2`), is one job: it builds and checks the SDKs, then
 builds a consumer against them as an app fetches them, by URL and sha256:
 isomer main's tests/sdk_consumer and tools/ci/sdk_smoke, the SDKs served
 from the job (a draft's assets need a token to download), plain and -i18n at
 API 23 and 28, upgraded in one output base from the SDKs isomer registers
-now, each cell's x86_64 APK run on an emulator at its API. isomer is
-checked out in `isomer/` and every smoke step runs there, so the cell's
+now. Each cell's arm64 APK is then run twice: installed and launched on
+Android 13 (Waydroid, in the job), and by the runtime, C library and loader
+of the cell's own Android, 6 or 9, from Google's image in a chroot (`sdk_smoke
+run-old-android`), which also shows that Android refusing what it should.
+That one runs the APK's code without installing it. On another branch the run
+is a trial: `sdk-check draft --dry-run` says what the draft would be.
+
+isomer is checked out in `isomer/`, after the SDKs are built (sdk/build.sh
+copies the checkout whole), and every consumer step runs there, so the cell's
 `--isomer` and the examples' MODULE.bazel are isomer's, and Bazel runs with
 `--symlink_prefix=/` (at isomer's root and in the consumer): isomer's
 Package.swift has a target at "." that would take what is under Bazel's
 convenience symlinks for resources, and rules_swift_package_manager copies
 that package, the consumer's directory with it, into the consumer's output
-base. The smoke jobs hand on their outputs (the x86_64 APK and its cell,
-the checks' results) from the workspace's `out/`, never `runner.temp`,
-which in a container job names the runner's directory; the emulator job
-builds sdk_smoke on the runner itself, with libcurl's development package
-for its FoundationNetworking. A build is tried twice (sdk_smoke) and its
-downloads retried (Bazel), as Maven Central has answered 404 for artifacts
-it has, and tried at Google's mirror of Central after it (isomer's
-tools/ci/downloader.cfg). The smoke jobs keep Bazel's caches in GitHub's
-(isomer_sdk.yml's header): the downloads, sdk_smoke's own build, and the
-consumer's build with the SDKs isomer registers now, by everything it is
-made of (isomer's graph, those SDKs' URLs and sha256s, the consumer's
-MODULE.bazel and Package.resolved, the variant, the image) and restored only
-by that exact key. The upgraded builds, against the candidate SDKs, have no
-disk cache: the upgrade in one output base is what the run proves, so they
-are built each time. Then `sdk-check draft` drafts the release:
+base. A build is tried twice (sdk_smoke) and its downloads retried (Bazel),
+as Maven Central has answered 404 for artifacts it has, and tried at Google's
+mirror of Central after it (isomer's tools/ci/downloader.cfg). The upgraded
+builds, against the candidate SDKs, take nothing from a cache: the upgrade in
+one output base is what the run proves. Then `sdk-check draft` drafts the
+release:
 
 - its version, `<Swift version>.N` (`sdk-check version`): the N of a
   release already drafted on this commit (the run repeated), else one past
@@ -327,8 +326,9 @@ are built each time. Then `sdk-check draft` drafts the release:
 - its assets, the SDKs and their `.sha256` files, and the run's proof:
   `proof.zip` (Reviews' format 2, `sdk-check proof`: a `tests` item for each
   SDK's targets, `check-<bundle>-<arch>`, each consumer cell,
-  `smoke-<variant>-api<N>`, and each emulator cell,
-  `emulator-<variant>-api<N>`, every one with its job's log), with
+  `smoke-<variant>-api<N>`, and its APK's two runs,
+  `android13-<variant>-api<N>` and `old-android-<variant>-api<N>`, every one
+  with its log), with
   build_tools' `proof-diff.json` comparing it with the release before.
   Reviews' Release waits for a commit's proof;
 - its notes, the checks the run passed, each SDK's SHA-256, the lines a
@@ -362,9 +362,9 @@ version, Wine's, Staging's and llvm-mingw's sources by URL and sha256, the
 configure line and the packages. Wine's and Staging's URLs name `{version}`
 (and Wine's `{major}`), so the next version is its `version` and those two
 sha256s.
-The `wine` job runs in Ubuntu 26.04 (by digest; its toolchain is the
-build's) on GitHub's arm64 runner, with sdk-check built by swift.org's
-toolchain for 26.04 in `/opt/swift`, off Wine's PATH:
+The `wine` job runs in Nimbus' CI image (Ubuntu 26.04, whose toolchain is
+the build's), with sdk-check built by swift.org's toolchain for 26.04 in
+`/opt/swift`, off Wine's PATH:
 
 - `sdk-check wine-build --apt`: the recipe's build packages, the sources
   fetched and checked by sha256, Staging's every patch

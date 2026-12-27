@@ -2,382 +2,245 @@ name: Isomer SDK
 # Isomer's Swift SDKs (sdk/build.sh): Android's (aarch64, x86_64 and armv7 in
 # one bundle) and WebAssembly's (wasm32-unknown-wasip1), each plain and -i18n
 # (FoundationInternationalization and the SDK's ICU in Foundation), and
-# WebAssembly's threads SDKs (wasm-threads and wasm-threads-i18n:
-# wasm32-unknown-wasip1-threads beside wasm32-unknown-wasip1, its runtime
-# built in the job from upstream's sources and sdk/patches by sdk-check
-# build-threads-runtime, and for -i18n its ICU by build-threads-icu). Each
-# build checks its SDK (the client, and sdk/check's autolink, pairing and
-# undefined) and fails on any of them (sdk/README.md).
+# WebAssembly's exceptions and threads SDKs. Each build checks its SDK (the
+# client, and sdk/check's autolink, pairing and undefined) and fails on any
+# of them (sdk/README.md).
 #
-# Every job runs on a Nimbus runner in its ci image (`[self-hosted, ci]`:
-# Ubuntu 26.04, Swift 6.4.2 at /opt/swift, git, unzip, zstd, cmake and
-# ninja, run as root), but one: the SDK smoke test's x86_64 APKs at Android
-# 6 and 9 (smoke-android), on GitHub's x86_64 emulator, the one exception
-# until Nimbus runs those Androids itself.
+# One pre-merge, one post-merge and one release job, all on Nimbus' one CI
+# image (Ubuntu 26.04, Swift 6.4.2 at /opt/swift, run as root); none on
+# GitHub's runners. The release job's runner is `ci-android`: the same image,
+# with a kernel Android runs on. One file, not three: this fork's default
+# branch is upstream's main, and GitHub starts by hand only a workflow that is
+# there or has run before, as this one has.
 #
-# - each push to an isomer-* branch: the SDKs built and checked, kept
-#   as artifacts for a day.
-# - by hand (`run: release`, on the release branch, isomer-<Swift
-#   version>), as isomer's release runs are (AttilaTheFun/reviews'
-#   docs/RELEASE_PROCESS.md): the SDKs built and checked, then a consumer
-#   built against them as a consumer fetches them, by URL and sha256 (isomer
-#   main's tests/sdk_consumer and tools/ci/sdk_smoke, the SDKs served from
-#   the job: a draft's assets need a token), plain and -i18n at API 23 and
-#   28, upgraded from the SDKs isomer registers now in one output base, its
-#   x86_64 APK run on an emulator at the cell's API; then a draft release
-#   with the SDKs and their .sha256 files (sdk-check draft: its version from
-#   the repository's releases and tags, its notes the checks that passed,
-#   the checksums and the consumer's lines). The owner publishes it in
-#   Reviews, which makes its tag, isomer-<Swift version>.N. No agent
-#   publishes a release or makes a tag.
-# - by hand (`run: wine`, on any branch: its draft targets main's head), a
-#   Wine release (sdk/README.md, "Wine"), never assembled by hand: Wine
-#   Staging for arm64 built from sdk/wine/wine.json in Ubuntu 26.04 (whose
-#   toolchain the build needs), the archive unpacked and checked in the same
-#   container, its proof made (sdk-check wine-build, wine-check, wine-proof),
-#   then compared with the last published wine-* release's (build_tools'
-#   proof-diff) and drafted as wine-<version>-staging on main (sdk-check
-#   wine-draft). New Container Helper checks the draft; the owner publishes
-#   it in Reviews.
+# - pr, the required check: sdk-check, and three SDKs that between them cover
+#   every way one is built (Android with ICU; the threads runtime and its own
+#   ICU; plain WebAssembly). Documentation or sdk/wine alone builds sdk-check
+#   and no SDK. A fork's pull request runs nothing: it reaches no Nimbus
+#   runner. Its skipped check counts as passed, so nobody merges one directly:
+#   a maintainer reads it and pushes it to a branch here, which runs `pr`.
+# - main, each push to an isomer-* branch: all eight SDKs, kept as an artifact
+#   for a day.
+# - release, by hand (`run: release`): all eight SDKs, then a consumer built
+#   against them as an app fetches them, its APK run on Androids 6, 9 and 13,
+#   the proof, and on isomer-6.4.2 alone the draft, which the owner publishes
+#   in Shireworks (that makes its tag, isomer-<Swift version>.N; no agent
+#   publishes or tags). On any other branch it is a trial: everything, and
+#   what the draft would be, printed.
+# - wine and wine-draft, by hand (`run: wine`, on any branch: its draft
+#   targets main's head): a Wine release (sdk/README.md, "Wine"), never
+#   assembled by hand: Wine Staging for arm64 built from sdk/wine/wine.json,
+#   the archive unpacked and checked, its proof made, compared with the last
+#   wine-* release's and drafted as wine-<version>-staging.
 #
-# Actions pinned by commit, the images by digest; only the release job can
-# write.
-#
-# Bazel's caches, GitHub's (actions/cache), for the release run's smoke
-# jobs, set up by isomer's tools/ci/ci_bazel.sh from the isomer checkout
-# (its downloader.cfg: GitHub's downloads at GitHub and Bazel's mirror,
-# Maven Central's at Central and Google's mirror):
-# - the repository cache (downloads, each checked by its sha256): its
-#   content_addressable files alone (the repository contents cache beside
-#   it is many GB), without the candidate SDKs, which no later run fetches;
-# - sdk_smoke's own build at isomer's root (its disk cache), by isomer's
-#   graph;
-# - the consumer's build with the SDKs isomer registers now (its disk
-#   cache, only that build's), by everything that build is made of but
-#   isomer's sources (content-addressed, they are its actions' inputs):
-#   isomer's graph, the registered SDKs' URLs and sha256s
-#   (examples/MODULE.bazel), the consumer's MODULE.bazel and Package.resolved,
-#   the variant and the image. Restored by that exact key alone, never
-#   saved after the upgrade. The upgraded builds, against the candidate SDKs,
-#   have no disk cache: they are what the run proves (the upgrade in one
-#   output base, as a consumer makes it), so each is built.
-# A key is saved once, by whichever cell gets there first; GitHub's 10 GB a
-# repository holds them: about 4 GB together (the downloads 2.3 GB
-# compressed, each variant's consumer build 0.15 GB, sdk_smoke's 30 MB, the
-# emulator jobs' tool and its downloads about 1 GB).
+# Actions pinned by commit. GitHub's cache holds nothing. No secret: a draft is
+# made with the job's own token, which only the steps that name it are given.
 on:
+  pull_request:
+    branches: ['isomer-*']
   push:
     branches: ['isomer-*']
   workflow_dispatch:
     inputs:
       run:
-        description: "What to run: build (the SDKs, built and checked), release on the release branch (built, checked, a consumer built and run against them, and a draft release), or wine (Wine Staging for arm64 built, checked and drafted as wine-<version>-staging on main)"
+        description: "What to run: release (the SDKs, built, checked and used by a consumer; on isomer-6.4.2 a draft release, elsewhere a trial), or wine (Wine Staging for arm64 built, checked and drafted as wine-<version>-staging on main)"
         type: choice
-        options: [build, release, wine]
-        default: build
+        options: [release, wine]
+        default: release
+# A pull request's newer push cancels its older run; releases run one at a
+# time; nothing else waits or is cancelled.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'workflow_dispatch' && inputs.run || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 defaults:
   run:
     shell: bash
 jobs:
-  sdk:
-    # Not for a Wine release (`run: wine`), which builds no SDK.
-    if: github.event_name == 'push' || inputs.run != 'wine'
-    strategy:
-      fail-fast: false
-      matrix:
-        sdk: [android, android-i18n, wasm, wasm-i18n, wasm-exceptions, wasm-exceptions-i18n, wasm-threads, wasm-threads-i18n]
-    # Nimbus' ci image (the header): Swift's libraries, unzip, git.
+  pr:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, ci]
     timeout-minutes: 120
     steps:
       # The whole history: the pack step takes the bundle's times from the
-      # last commit to what goes into it (git log -- <paths>), which a
-      # shallow clone's one commit would answer with its own.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # last commit to what goes into it (git log -- <paths>).
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      # Its checks' PASS lines kept for the draft's notes. (wasm-threads
-      # installs cmake and ninja with apt when the image hasn't them, for its
-      # runtime's build: the job runs as root.)
-      - run: |
-          sdk/build.sh ${{ matrix.sdk }} --out="$RUNNER_TEMP/sdk" 2>&1 | tee "$RUNNER_TEMP/build.log"
-          mkdir -p out/results out/logs && grep '^PASS' "$RUNNER_TEMP/build.log" | sed 's/^/${{ matrix.sdk }}: /' > "out/results/sdk-${{ matrix.sdk }}.txt"
-          cp "$RUNNER_TEMP/build.log" "out/logs/sdk-${{ matrix.sdk }}.log"
+          persist-credentials: false
+      # Whether it changes anything but documentation and the Wine recipe.
+      - id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          files="$(git diff --name-only "$BASE...HEAD")"
+          echo "$files"
+          if printf '%s\n' "$files" | awk '!/^sdk\/wine\/|\.md$/ { code = 1 } END { exit !code }'; then sdks=true; else sdks=false; fi
+          echo "sdks=$sdks" >> "$GITHUB_OUTPUT"
+      - name: sdk-check, built
+        run: swift build --package-path sdk/check --scratch-path "$RUNNER_TEMP/sdk-check" -c release
+      # Each from a work folder of its own; only the downloads are shared,
+      # which sdk/build.sh checks by sha256 every time.
+      - name: Three SDKs, built and checked
+        if: steps.changes.outputs.sdks == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/downloads"
+          failed=
+          for sdk in android-i18n wasm-threads-i18n wasm; do
+            echo "::group::$sdk"
+            mkdir -p "$RUNNER_TEMP/work" && ln -s "$RUNNER_TEMP/downloads" "$RUNNER_TEMP/work/downloads"
+            sdk/build.sh "$sdk" --out="$RUNNER_TEMP/sdk" --work="$RUNNER_TEMP/work" || failed="$failed $sdk"
+            rm -rf "$RUNNER_TEMP/work"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
+
+  main:
+    if: github.event_name == 'push'
+    runs-on: [self-hosted, ci]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { fetch-depth: 0, persist-credentials: false }
+      # As pr's: a work folder each, the downloads shared.
+      - name: Every SDK, built and checked
+        run: |
+          mkdir -p "$RUNNER_TEMP/downloads"
+          failed=
+          for sdk in android android-i18n wasm wasm-i18n wasm-exceptions wasm-exceptions-i18n wasm-threads wasm-threads-i18n; do
+            echo "::group::$sdk"
+            mkdir -p "$RUNNER_TEMP/work" && ln -s "$RUNNER_TEMP/downloads" "$RUNNER_TEMP/work/downloads"
+            sdk/build.sh "$sdk" --out="$RUNNER_TEMP/sdk" --work="$RUNNER_TEMP/work" || failed="$failed $sdk"
+            rm -rf "$RUNNER_TEMP/work"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: isomer-${{ matrix.sdk }}-sdk
+          name: isomer-sdks
           path: ${{ runner.temp }}/sdk/
           compression-level: 0
           retention-days: 1
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: results-sdk-${{ matrix.sdk }}
-          path: out/results/
-          retention-days: 1
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: logs-sdk-${{ matrix.sdk }}
-          path: out/logs/
-          retention-days: 1
 
-  # A consumer of the SDKs just built, as an app fetches them: isomer main's
-  # tests/sdk_consumer at isomer main, first with the SDKs isomer registers
-  # now (examples/MODULE.bazel's, at API 28), then upgraded in the same
-  # output base to these, served by URL from the job (busybox's httpd: a
-  # draft's assets need a token), at the cell's API (isomer's
-  # docs/hermetic_toolchains.md, "The SDKs' checks").
-  # `bazel run --symlink_prefix=/`: no convenience symlinks at isomer's root,
-  # where its Package.swift's Isomer target (path ".") would take the
-  # examples' .lproj under them for resources and `swift package describe`
-  # fail.
-  # `build --bazel-arg=--symlink_prefix=/`: none in tests/sdk_consumer either,
-  # which rules_swift_package_manager copies with isomer's package into the
-  # consumer's output base (a link into that output base can't be copied).
-  smoke:
-    if: github.event_name == 'workflow_dispatch' && inputs.run == 'release' && startsWith(github.ref, 'refs/heads/isomer-')
-    needs: sdk
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [plain, i18n]
-        api: [23, 28]
-    # Nimbus' ci image (the header), its Swift the host's; /mnt is on the
-    # runner's own disk.
-    runs-on: [self-hosted, ci]
-    timeout-minutes: 120
-    env:
-      ISOMER_PLATFORMS: android
-    # isomer's checkout in isomer/, every step run there: the consumer, the
-    # cell's --isomer and examples/MODULE.bazel are isomer's, never this
-    # repository's.
-    defaults:
-      run:
-        shell: bash
-        working-directory: isomer
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: AttilaTheFun/isomer
-          ref: main
-          path: isomer
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: isomer-*-sdk
-          merge-multiple: true
-          path: ${{ runner.temp }}/sdk
-      # busybox for its httpd (the ci image hasn't it).
-      - name: The job's tools, and the SDKs served
-        run: |
-          tools/ci/job_tools.sh && apt-get update -qq && apt-get install -y -qq busybox > /dev/null
-          busybox httpd -p 127.0.0.1:8000 -h "$RUNNER_TEMP/sdk"
-      # The host the builds use (the ci image's Ubuntu and Swift), for the
-      # caches' keys: the host's clang and libraries are the build's too.
-      - id: host
-        run: echo "key=$( { cat /etc/os-release; swift --version 2>&1; } | sha256sum | cut -c1-8)" >> "$GITHUB_OUTPUT"
-      # Bazel's caches (the header): restored after job_tools.sh, which
-      # installs zstd (a cache saved with zstd isn't found without it).
-      - id: repository-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: /mnt/cache/bazel/repository/content_addressable
-          key: smoke-repository-${{ hashFiles('isomer/MODULE.bazel', 'isomer/examples/MODULE.bazel', 'isomer/*_install.json', 'isomer/tests/sdk_consumer/MODULE.bazel', 'isomer/tests/sdk_consumer/dep/MODULE.bazel', 'isomer/**/Package.resolved') }}
-          restore-keys: smoke-repository-
-      - id: tool-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: /mnt/cache/bazel/disk
-          key: smoke-tool-${{ steps.host.outputs.key }}-${{ hashFiles('isomer/.bazelversion', 'isomer/MODULE.bazel', 'isomer/**/Package.resolved') }}
-      # The host's key in it (above): the host's clang and libraries are the
-      # build's too.
-      - id: previous-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: /mnt/cache/previous
-          key: smoke-previous-${{ matrix.variant }}-${{ steps.host.outputs.key }}-${{ hashFiles('isomer/.bazelversion', 'isomer/MODULE.bazel', 'isomer/examples/MODULE.bazel', 'isomer/*_install.json', 'isomer/**/Package.resolved', 'isomer/tests/sdk_consumer/**', 'isomer/tests/sdk_consumer/.bazelrc', 'isomer/tests/sdk_consumer/.bazelversion') }}
-      - name: Bazel's settings
-        run: tools/ci/ci_bazel.sh setup /mnt/cache/bazel
-      # The one build with a disk cache of its own (--disk_cache here alone).
-      - name: The consumer with the SDKs isomer registers now
-        run: |
-          { bazel run --symlink_prefix=/ //tools/ci/sdk_smoke -- cell --isomer "$PWD" --sdk-base-url "$(sed -n 's|^ *url = "\(.*\)/swift-6.4.2-RELEASE_android.*|\1|p' examples/MODULE.bazel | head -1)" --variant ${{ matrix.variant }} --api 28 &&
-            bazel run --symlink_prefix=/ //tools/ci/sdk_smoke -- build --bazel-arg=--symlink_prefix=/ --bazel-arg=--experimental_repository_downloader_retries=3 --bazel-arg=--disk_cache=/mnt/cache/previous --no-apks --no-wasm --startup-arg=--output_base=/mnt/consumer; } | tee -a "$RUNNER_TEMP/smoke.log"
-      # Saved here, before anything of the candidate SDKs is fetched, and only
-      # after that build passed.
-      - if: steps.previous-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: /mnt/cache/previous
-          key: ${{ steps.previous-cache.outputs.cache-primary-key }}
-      - name: Upgraded to these SDKs, by URL
-        run: |
-          cell="--isomer $PWD --sdk-base-url http://127.0.0.1:8000 --variant ${{ matrix.variant }} --api ${{ matrix.api }}"
-          retries=--bazel-arg=--experimental_repository_downloader_retries=3
-          { bazel run --symlink_prefix=/ //tools/ci/sdk_smoke -- cell $cell && bazel run --symlink_prefix=/ //tools/ci/sdk_smoke -- build --bazel-arg=--symlink_prefix=/ $retries --startup-arg=--output_base=/mnt/consumer &&
-            bazel run --symlink_prefix=/ //tools/ci/sdk_smoke -- cell $cell --rules-android 0.7.3 && bazel run --symlink_prefix=/ //tools/ci/sdk_smoke -- build --bazel-arg=--symlink_prefix=/ $retries --no-wasm --out "$GITHUB_WORKSPACE/out/apk" --startup-arg=--output_base=/mnt/consumer; } | tee -a "$RUNNER_TEMP/smoke.log"
-          mkdir -p "$GITHUB_WORKSPACE/out/results" && grep '^PASS' "$RUNNER_TEMP/smoke.log" | sort -u | sed 's/^/consumer, ${{ matrix.variant }}, API ${{ matrix.api }}: /' > "$GITHUB_WORKSPACE/out/results/smoke-${{ matrix.variant }}-${{ matrix.api }}.txt"
-          cp tests/sdk_consumer/cell.bzl "$GITHUB_WORKSPACE/out/apk/"
-          mkdir -p "$GITHUB_WORKSPACE/out/logs" && cp "$RUNNER_TEMP/smoke.log" "$GITHUB_WORKSPACE/out/logs/smoke-${{ matrix.variant }}-${{ matrix.api }}.log"
-      # Uploaded from the workspace (paths relative to it): in a container
-      # job ${{ runner.temp }} names the runner's directory, not the
-      # container's /__w/_temp, and of two such paths only one was found.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: results-smoke-${{ matrix.variant }}-${{ matrix.api }}
-          path: out/results/
-          retention-days: 1
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: smoke-apk-${{ matrix.variant }}-${{ matrix.api }}
-          path: out/apk/
-          retention-days: 1
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: logs-smoke-${{ matrix.variant }}-${{ matrix.api }}
-          path: out/logs/
-          retention-days: 1
-      # sdk_smoke's build and the downloads, kept even when a build failed
-      # (both are right whatever the consumer did). The candidate SDKs out of
-      # the downloads first: no later run fetches these again.
-      - if: ${{ !cancelled() && steps.tool-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: /mnt/cache/bazel/disk
-          key: ${{ steps.tool-cache.outputs.cache-primary-key }}
-      - name: The downloads, without the candidate SDKs
-        if: ${{ !cancelled() && steps.repository-cache.outputs.cache-hit != 'true' }}
-        run: |
-          for file in "$RUNNER_TEMP"/sdk/*.sha256; do rm -rf "/mnt/cache/bazel/repository/content_addressable/sha256/$(cut -d' ' -f1 "$file")"; done
-          du -sh /mnt/cache/bazel/repository/content_addressable
-      - if: ${{ !cancelled() && steps.repository-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: /mnt/cache/bazel/repository/content_addressable
-          key: ${{ steps.repository-cache.outputs.cache-primary-key }}
-
-  # Each cell's x86_64 APK on an emulator at its API, on GitHub's KVM
-  # (isomer's tools/ci/hosted_android_emulator.sh, the API's AOSP image):
-  # the one job left on GitHub's runners, until Nimbus runs Android 6 and 9.
-  smoke-android:
-    needs: smoke
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [plain, i18n]
-        api: [23, 28]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
-        working-directory: isomer
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          repository: AttilaTheFun/isomer
-          ref: main
-          path: isomer
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: smoke-apk-${{ matrix.variant }}-${{ matrix.api }}
-          path: out/apk
-      # sdk_smoke is built here, on the runner itself (the emulator wants its
-      # KVM): its FoundationNetworking links libcurl, whose development
-      # package the runner's image hasn't.
-      - name: The tool's libcurl
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libcurl4-openssl-dev > /dev/null
-      # sdk_smoke's build (its disk cache) and its downloads, by isomer's
-      # graph and the runner's image (its compilers and libraries are the
-      # build's), set up by isomer's tools/ci/ci_bazel.sh (the header).
-      - id: image
-        run: echo "version=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
-      - id: tool-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cache/sdk-smoke/disk
-            ~/.cache/sdk-smoke/repository/content_addressable
-          key: smoke-android-tool-${{ steps.image.outputs.version }}-${{ hashFiles('isomer/.bazelversion', 'isomer/MODULE.bazel', 'isomer/**/Package.resolved') }}
-      - name: Bazel's settings
-        run: tools/ci/ci_bazel.sh setup "$HOME/.cache/sdk-smoke"
-      - name: The emulator at API ${{ matrix.api }}
-        run: |
-          cp "$GITHUB_WORKSPACE/out/apk/cell.bzl" tests/sdk_consumer/
-          tools/ci/hosted_android_emulator.sh "$RUNNER_TEMP/emulator.log" "$RUNNER_TEMP/serial" "system-images;android-${{ matrix.api }};default;x86_64" < /dev/null > /dev/null
-      - name: The checks on Android ${{ matrix.api }}
-        run: |
-          bazel run --symlink_prefix=/ //tools/ci/sdk_smoke -- run-android --adb "$ANDROID_HOME/platform-tools/adb" --serial "$(cat "$RUNNER_TEMP/serial")" --apk "$GITHUB_WORKSPACE/out/apk/smoke_x86_64.apk" | tee "$RUNNER_TEMP/run.log"
-          mkdir -p "$GITHUB_WORKSPACE/out/results" && grep '^PASS' "$RUNNER_TEMP/run.log" | sed 's/^/consumer, ${{ matrix.variant }}: /' > "$GITHUB_WORKSPACE/out/results/emulator-${{ matrix.variant }}-${{ matrix.api }}.txt"
-          mkdir -p "$GITHUB_WORKSPACE/out/logs" && cp "$RUNNER_TEMP/run.log" "$GITHUB_WORKSPACE/out/logs/emulator-${{ matrix.variant }}-${{ matrix.api }}.log"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: results-emulator-${{ matrix.variant }}-${{ matrix.api }}
-          path: out/results/
-          retention-days: 1
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: logs-emulator-${{ matrix.variant }}-${{ matrix.api }}
-          path: out/logs/
-          retention-days: 1
-      - if: ${{ !cancelled() && steps.tool-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cache/sdk-smoke/disk
-            ~/.cache/sdk-smoke/repository/content_addressable
-          key: ${{ steps.tool-cache.outputs.cache-primary-key }}
-
-  # The draft release (sdk-check draft, sdk/check/Sources/sdk-check/Draft.swift):
-  # the only job that writes.
-  # It carries the run's proof, proof.zip (Reviews' format 2, sdk-check
-  # proof: a tests item a target each SDK was checked for, a consumer's cell
-  # and an emulator's, with the jobs' logs), which Reviews' Release waits for.
   release:
-    needs: [sdk, smoke, smoke-android]
-    runs-on: [self-hosted, ci]
-    timeout-minutes: 60
+    if: github.event_name == 'workflow_dispatch' && inputs.run == 'release'
+    # The one CI image, on the kernel Waydroid's Android 13 needs.
+    runs-on: [self-hosted, ci-android]
+    timeout-minutes: 360
     permissions:
+      # The draft and its assets.
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # No token kept in .git, which the builds see.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { fetch-depth: 0, persist-credentials: false }
+      # As pr's: a work folder each, the downloads shared. Nothing is written
+      # in the checkout, which sdk/build.sh copies whole. Each SDK's log is
+      # the proof's, its PASS lines the draft's notes'.
+      - name: Every SDK, built and checked
+        run: |
+          mkdir -p "$RUNNER_TEMP/downloads" "$RUNNER_TEMP/logs" "$RUNNER_TEMP/results"
+          failed=
+          for sdk in android android-i18n wasm wasm-i18n wasm-exceptions wasm-exceptions-i18n wasm-threads wasm-threads-i18n; do
+            echo "::group::$sdk"
+            mkdir -p "$RUNNER_TEMP/work" && ln -s "$RUNNER_TEMP/downloads" "$RUNNER_TEMP/work/downloads"
+            sdk/build.sh "$sdk" --out="$RUNNER_TEMP/sdk" --work="$RUNNER_TEMP/work" 2>&1 | tee "$RUNNER_TEMP/logs/sdk-$sdk.log" || failed="$failed $sdk"
+            sed -n "s/^PASS/$sdk: &/p" "$RUNNER_TEMP/logs/sdk-$sdk.log" > "$RUNNER_TEMP/results/sdk-$sdk.txt"
+            rm -rf "$RUNNER_TEMP/work"
+            echo "::endgroup::"
+          done
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
+      # The consumer is isomer's (main's tests/sdk_consumer and
+      # tools/ci/sdk_smoke; its docs/hermetic_toolchains.md, "The SDKs'
+      # checks"), checked out only now, after the SDKs.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          fetch-depth: 0
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: isomer-*-sdk
-          merge-multiple: true
-          path: out/sdk
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: results-*
-          merge-multiple: true
-          path: out/results
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          pattern: logs-*
-          merge-multiple: true
-          path: out/logs
+          repository: AttilaTheFun/isomer
+          ref: main
+          path: isomer
+          persist-credentials: false
+      # Each cell (plain and -i18n, at API 23 and 28) is an app's upgrade: the
+      # consumer built with the SDKs isomer registers now, then, in the same
+      # output base, with these, by URL and sha256 (served here: a draft's
+      # assets need a token). That second build takes nothing from a cache
+      # (--noremote_accept_cached): it is what the run proves. The first may,
+      # and keeps a disk cache for the variant's other cell.
+      # Then its arm64 APK on Android 13 (Waydroid: installed and launched), and
+      # by the cell's own Android's runtime (6 or 9, from Google's image),
+      # which loads and runs its code without installing it. One cell after
+      # another: two of one API would unpack one image at once.
+      # `--symlink_prefix=/`: no convenience symlinks at isomer's root or in
+      # the consumer, which rules_swift_package_manager would copy.
+      - name: A consumer upgraded to them, and its APK on Androids 6, 9 and 13
+        working-directory: isomer
+        env:
+          ISOMER_PLATFORMS: android
+        run: |
+          git log -1 --format='isomer %H %s'
+          tools/ci/job_tools.sh
+          # (the image's Python: a job installs nothing; never through the job's proxy)
+          export no_proxy="${no_proxy:+$no_proxy,}127.0.0.1,localhost"; export NO_PROXY="$no_proxy"
+          python3 -m http.server 8000 --bind 127.0.0.1 --directory "$RUNNER_TEMP/sdk" > "$RUNNER_TEMP/server.log" 2>&1 &
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:8000/
+          tools/ci/ci_bazel.sh setup "$RUNNER_TEMP/bazel"
+          smoke() { bazel run --symlink_prefix=/ //tools/ci/sdk_smoke -- "$@"; }
+          now="$(sed -n 's|^ *url = "\(.*\)/swift-6.4.2-RELEASE_android.*|\1|p' examples/MODULE.bazel | head -1)"
+          [ -n "$now" ] || { echo "::error::examples/MODULE.bazel registers no Android SDK"; exit 1; }
+          logs="$RUNNER_TEMP/logs" failed=
+          for variant in plain i18n; do
+            for api in 23 28; do
+              cell="$variant-$api" consumer="$RUNNER_TEMP/consumer" apks="$RUNNER_TEMP/apks/$variant-$api"
+              build=(--bazel-arg=--symlink_prefix=/ --bazel-arg=--experimental_repository_downloader_retries=3 --startup-arg=--output_base="$consumer")
+              echo "::group::$cell"
+              if {
+                smoke cell --isomer "$PWD" --sdk-base-url "$now" --variant "$variant" --api 28 &&
+                  smoke build "${build[@]}" --bazel-arg=--disk_cache="$RUNNER_TEMP/previous" --no-apks --no-wasm &&
+                  smoke cell --isomer "$PWD" --sdk-base-url http://127.0.0.1:8000 --variant "$variant" --api "$api" &&
+                  smoke build "${build[@]}" --bazel-arg=--noremote_accept_cached --out "$apks"
+              } 2>&1 | tee "$logs/smoke-$cell.log"; then
+                { serial="$(tools/ci/hosted_android_emulator.sh "$RUNNER_TEMP/android.log" "$RUNNER_TEMP/serial" < /dev/null > /dev/null && cat "$RUNNER_TEMP/serial")" &&
+                    smoke run-android --adb adb --serial "$serial" --apk "$apks/smoke_aarch64.apk"; } 2>&1 | tee "$logs/android13-$cell.log" || failed="$failed android13-$cell"
+                smoke run-old-android --apks "$apks" --images "$RUNNER_TEMP/old-android" 2>&1 | tee "$logs/old-android-$cell.log" || failed="$failed old-android-$cell"
+              else
+                failed="$failed smoke-$cell"
+              fi
+              for log in smoke android13 old-android; do
+                [ ! -f "$logs/$log-$cell.log" ] || sed -n "s/^PASS/consumer, $variant, API $api: &/p" "$logs/$log-$cell.log" | awk '!seen[$0]++' > "$RUNNER_TEMP/results/$log-$cell.txt"
+              done
+              (cd tests/sdk_consumer && bazel --output_base="$consumer" shutdown) || true
+              rm -rf "$consumer"
+              echo "::endgroup::"
+            done
+          done
+          [ -z "$failed" ] || { echo "::error::failed:$failed"; exit 1; }
       # build_tools' proof-diff (a tagged release), for proof-diff.json.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: AttilaTheFun/build_tools
-          ref: 3ce2a6b10df8e1fa0f41cc44378d67b8b5b5b6e4 # v0.2.0
+          ref: e0725657c5313c3da7d64e132813a38253252660 # v0.15.0
           path: out/build_tools
-      # The draft's version, its proof (sdk-check proof), the proof's
-      # comparison with the release before (proof-diff, PROOF_TAG_PREFIX
-      # isomer-), then the draft with all of it (sdk-check draft).
-      - env:
+          persist-credentials: false
+      # The draft's version, the proof of these logs (sdk-check proof), its
+      # comparison with the release before, then the draft with all of it. The
+      # draft is made by the release branch alone, by its exact name: an agent
+      # may create a new isomer-* branch at any commit. The pull request moving
+      # the SDK to its next line changes this.
+      - name: The proof and the draft
+        env:
           GH_TOKEN: ${{ github.token }}
           PROOF_TAG_PREFIX: isomer-
         run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          swift build --package-path sdk/check -c release && swift build --package-path out/build_tools -c release --product proof-diff
-          version="$(sdk/check/.build/release/sdk-check version)"
-          sdk/check/.build/release/sdk-check proof --logs out/logs --out out/proof --version "$version"
-          out/build_tools/.build/release/proof-diff make out/proof/proof.zip
-          sdk/check/.build/release/sdk-check draft --assets out/sdk --results out/results --proof out/proof
+          swift build --package-path sdk/check -c release
+          swift build --package-path out/build_tools -c release --product proof-diff
+          check=sdk/check/.build/release/sdk-check
+          version="$("$check" version)"
+          "$check" proof --logs "$RUNNER_TEMP/logs" --out "$RUNNER_TEMP/proof" --version "$version"
+          out/build_tools/.build/release/proof-diff make "$RUNNER_TEMP/proof/proof.zip"
+          trial=--dry-run
+          [ "$GITHUB_REF" != refs/heads/isomer-6.4.2 ] || trial=
+          "$check" draft --assets "$RUNNER_TEMP/sdk" --results "$RUNNER_TEMP/results" --proof "$RUNNER_TEMP/proof" $trial
 
   # A Wine release (sdk/README.md, "Wine"; sdk/wine/wine.json): Wine Staging
   # for arm64 built, unpacked and checked, and its proof made, on Nimbus' ci

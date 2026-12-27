@@ -5,8 +5,8 @@ import Foundation
 /// docs/PROOF_FORMAT.md): `proof.json` and the logs it names, zipped as
 /// `proof.zip`, which the draft carries (Reviews' Release waits for a
 /// commit's proof). A toolchain has no pictures: every item is a `tests`
-/// item, made from the logs the run's jobs hand on (isomer_sdk.yml's
-/// `logs-*` artifacts), by their names:
+/// item, made from the logs of the release job (isomer_sdk.yml's), by their
+/// names:
 ///
 ///   sdk-<bundle>.log                 sdk/build.sh's for one SDK: an item a
 ///                                    target it checked (the client, and
@@ -16,24 +16,28 @@ import Foundation
 ///                                    (tools/ci/sdk_smoke build: the JNI
 ///                                    library, the WASI command, the APKs),
 ///                                    smoke-<variant>-api<api>
-///   emulator-<variant>-<api>.log     its x86_64 APK on an emulator
-///                                    (sdk_smoke run-android: a check a line),
-///                                    emulator-<variant>-api<api>
+///   android13-<variant>-<api>.log    its arm64 APK installed and launched on
+///                                    Android 13 (sdk_smoke run-android: a
+///                                    check a line), android13-<variant>-api<api>
+///   old-android-<variant>-<api>.log  the same APK by the cell's own Android's
+///                                    runtime, 6 or 9 (sdk_smoke
+///                                    run-old-android), and what that Android
+///                                    refuses, old-android-<variant>-api<api>
 ///
 /// The ids are stable from release to release: Reviews' proof-diff matches
 /// items by id and compares their result, tests and failures. An item
 /// passes when its log has check lines and no FAIL among them; its counts
-/// are those lines. Each item's log is logs/<id>.txt, its job's.
+/// are those lines. Each item's log is logs/<id>.txt.
 ///
 /// In `--out`: proof.json, logs/, and proof.zip of the two. build_tools'
 /// `proof-diff make <out>/proof.zip` writes proof-diff.json beside it, and
 /// `sdk-check draft --proof <out>` attaches what it finds there.
 struct Proof: ParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Makes a release run's proof (Reviews' format 2: proof.json and its logs, zipped as proof.zip) from its jobs' logs."
+        abstract: "Makes a release run's proof (Reviews' format 2: proof.json and its logs, zipped as proof.zip) from its logs."
     )
 
-    @Option(help: "The directory of the jobs' logs (sdk-*.log, smoke-*.log, emulator-*.log).")
+    @Option(help: "The directory of the logs (sdk-*.log, smoke-*.log, android13-*.log, old-android-*.log).")
     var logs: String
 
     @Option(help: "Where proof.json, logs/ and proof.zip go (the directory is replaced).")
@@ -72,7 +76,7 @@ enum ProofWriter {
     static func write(logs: String, out: String, version: String, repository: String, commit: String, run: String) throws -> [Item] {
         let fileManager = FileManager.default
         let names = try fileManager.contentsOfDirectory(atPath: logs).filter { $0.hasSuffix(".log") && !$0.hasPrefix(".") }.sorted()
-        guard !names.isEmpty else { throw CheckFailure("no logs (sdk-*.log, smoke-*.log, emulator-*.log) in \(logs)") }
+        guard !names.isEmpty else { throw CheckFailure("no logs (sdk-*.log, smoke-*.log, android13-*.log, old-android-*.log) in \(logs)") }
         try? fileManager.removeItem(atPath: out)
         try fileManager.createDirectory(atPath: "\(out)/logs", withIntermediateDirectories: true)
 
@@ -91,22 +95,16 @@ enum ProofWriter {
                 made = [checksItem(id: "smoke-\(variant)-api\(api)",
                                    title: "A consumer on the \(variant) SDKs at Android API \(api): the JNI library, the WASI command, the APKs",
                                    lines: lines.filter { $0.hasPrefix("PASS ") || $0.hasPrefix("FAIL ") || $0.hasPrefix("Error: ") })]
-            } else if stem.hasPrefix("emulator-"), let (variant, api) = cell(String(stem.dropFirst("emulator-".count))) {
-                // run-android prints the app's checks as "  | ok …" and
-                // "  | FAIL …", then "PASS the APK on …" for the run.
-                let checks = lines.compactMap { line -> String? in
-                    let body = line.drop { $0 == " " }
-                    guard body.hasPrefix("| ") else { return nil }
-                    let check = String(body.dropFirst(2))
-                    return check.hasPrefix("ok ") || check.hasPrefix("FAIL ") ? check : nil
-                }
-                let failures = checks.filter { $0.hasPrefix("FAIL ") }.count
-                let passed = lines.contains { $0.hasPrefix("PASS the APK on") } && failures == 0 && !checks.isEmpty
-                made = [Item(id: "emulator-\(variant)-api\(api)",
-                             title: "Its APK on Android \(api), an x86_64 emulator, with the \(variant) SDKs",
-                             result: passed ? "passed" : "failed", tests: checks.count, failures: failures)]
+            } else if stem.hasPrefix("android13-"), let (variant, api) = cell(String(stem.dropFirst("android13-".count))) {
+                made = [runItem(id: "android13-\(variant)-api\(api)",
+                                title: "Its APK for API \(api), installed and launched on Android 13, with the \(variant) SDKs",
+                                lines: lines, passes: ["PASS the APK on "])]
+            } else if stem.hasPrefix("old-android-"), let (variant, api) = cell(String(stem.dropFirst("old-android-".count))) {
+                made = [runItem(id: "old-android-\(variant)-api\(api)",
+                                title: "Its APK by API \(api)'s own Android runtime, and what that Android refuses, with the \(variant) SDKs",
+                                lines: lines, passes: ["PASS the APK by API \(api)'s own runtime", "PASS API \(api)'s own runtime loads and refuses"])]
             } else {
-                throw CheckFailure("\(name): not a log the proof knows (sdk-<bundle>, smoke-<variant>-<api>, emulator-<variant>-<api>)")
+                throw CheckFailure("\(name): not a log the proof knows (sdk-<bundle>, smoke-<variant>-<api>, android13-<variant>-<api>, old-android-<variant>-<api>)")
             }
             // Each item's log: its job's, whole.
             for item in made {
@@ -167,6 +165,21 @@ enum ProofWriter {
         let failures = lines.filter { $0.hasPrefix("FAIL") || $0.hasPrefix("Error: ") }.count
         return Item(id: id, title: title, result: failures == 0 && !lines.isEmpty ? "passed" : "failed",
                     tests: lines.count, failures: failures)
+    }
+
+    /// A tests item of an APK's run: sdk_smoke prints the app's checks as
+    /// "  | ok …" and "  | FAIL …", then a PASS line for each thing it judged,
+    /// all of which (`passes`, their beginnings) the log must have.
+    static func runItem(id: String, title: String, lines: [String], passes: [String]) -> Item {
+        let checks = lines.compactMap { line -> String? in
+            let body = line.drop { $0 == " " }
+            guard body.hasPrefix("| ") else { return nil }
+            let check = String(body.dropFirst(2))
+            return check.hasPrefix("ok ") || check.hasPrefix("FAIL ") ? check : nil
+        }
+        let failures = checks.filter { $0.hasPrefix("FAIL ") }.count
+        let passed = passes.allSatisfy { pass in lines.contains { $0.hasPrefix(pass) } } && failures == 0 && !checks.isEmpty
+        return Item(id: id, title: title, result: passed ? "passed" : "failed", tests: checks.count, failures: failures)
     }
 
     /// ("i18n", "23") from "i18n-23".
