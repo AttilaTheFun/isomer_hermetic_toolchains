@@ -1172,7 +1172,7 @@ EOF
             [[ "$output" == *"with 2 tests"*" passed"* ]] || bad="$bad swift-testing didn't find and pass both tests;"
         fi
         # Isomer's Foundation's own tests (Isomer/Tests/FoundationTests:
-        # its formatters), against this bundle's Foundation, with or without
+        # its formatters and string searches), against this bundle's Foundation, with or without
         # FoundationInternationalization, as an app's tests would build them.
         FOUNDATION_TESTS="$WORK/foundation-tests"
         rm -rf "$FOUNDATION_TESTS"; mkdir -p "$FOUNDATION_TESTS/Sources/Runner"

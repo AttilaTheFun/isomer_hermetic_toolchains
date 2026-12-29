@@ -268,8 +268,8 @@ private struct StringTests {
         test("\r \r\n \r", "\r", anchored: true, backwards: true, 4..<5)
     }
 
-#if FOUNDATION_FRAMEWORK
-    // Case folding of non-ASCII characters needs the framework build.
+#if FOUNDATION_FRAMEWORK || !canImport(Darwin)
+    // Case folding of non-ASCII characters needs the standard library's own data.
     @Test(arguments: [
         ("sx", "ß", String.CompareOptions.caseInsensitive, nil),
         ("ss", "ß", .caseInsensitive, 0..<2),
@@ -1612,6 +1612,79 @@ func withTemporaryFile(contents: Data, block: (_ url: URL) throws -> ()) throws 
 }
 
 // MARK: -
+
+// MARK: - Comparison options beyond ASCII
+
+#if FOUNDATION_FRAMEWORK || !canImport(Darwin)
+@Suite("String comparison options")
+private struct StringComparisonOptionsTests {
+    private func find(_ needle: String, in haystack: String, _ options: String.CompareOptions, sourceLocation: SourceLocation = #_sourceLocation) throws -> String? {
+        let range = try haystack[...]._range(of: needle[...], options: options)
+        let literal = try haystack[...]._range(of: needle[...], options: options.union(.literal))
+        let found = range.map { String(haystack[$0]) }
+        #expect(found == literal.map { String(haystack[$0]) }, sourceLocation: sourceLocation)
+        return found
+    }
+
+    @Test func caseInsensitive() throws {
+        // A search that only passes over the accented letter.
+        #expect(try find("Pl", in: "Pok\u{E9}dex", .caseInsensitive) == nil)
+        #expect(try find("DEX", in: "Pok\u{E9}dex", .caseInsensitive) == "dex")
+        #expect(try find("POK\u{C9}", in: "Pok\u{E9}dex", .caseInsensitive) == "Pok\u{E9}")
+        #expect(try find("e", in: "Pok\u{E9}", .caseInsensitive) == nil)
+        #expect(try find("\u{41C}\u{418}\u{420}", in: "\u{43C}\u{438}\u{440}", .caseInsensitive) == "\u{43C}\u{438}\u{440}")
+        #expect(try find("\u{3A3}", in: "\u{3BF}\u{3C2}", .caseInsensitive) == "\u{3C2}")
+        #expect(try find("\u{6771}", in: "\u{6771}\u{4EAC}", .caseInsensitive) == "\u{6771}")
+        #expect(try find("b", in: "\u{1F600}B", .caseInsensitive) == "B")
+    }
+
+    @Test func caseFoldMapping() {
+        func fold(_ scalar: UnicodeScalar) -> String { scalar._caseFoldMapping }
+        #expect(fold("A") == "a")
+        #expect(fold("\u{C9}") == "\u{E9}")
+        #expect(fold("\u{DF}") == "ss")
+        #expect(fold("\u{3C2}") == "\u{3C3}")
+        #expect(fold("\u{6771}") == "\u{6771}")
+    }
+
+    @Test func diacriticInsensitive() throws {
+        #expect(try find("resume", in: "r\u{E9}sum\u{E9}", .diacriticInsensitive) == "r\u{E9}sum\u{E9}")
+        #expect(try find("RESUME", in: "r\u{E9}sum\u{E9}", .diacriticInsensitive) == nil)
+        #expect(try find("RESUME", in: "r\u{E9}sum\u{E9}", [.diacriticInsensitive, .caseInsensitive]) == "r\u{E9}sum\u{E9}")
+        #expect(try find("\u{3B1}", in: "\u{3AC}", .diacriticInsensitive) == "\u{3AC}")
+        #expect(try find("\u{6771}", in: "\u{6771}", .diacriticInsensitive) == "\u{6771}")
+    }
+
+    @Test func strippedDiacritics() {
+        func strip(_ scalar: UnicodeScalar) -> UnicodeScalar { scalar._stripDiacritics() }
+        #expect(strip("e") == "e")
+        #expect(strip("\u{E9}") == "e")
+        #expect(strip("\u{1EC7}") == "e")
+        #expect(strip("\u{439}") == "\u{438}")
+        // Neither a letter without a decomposition nor another script changes.
+        #expect(strip("\u{F8}") == "\u{F8}")
+        #expect(strip("\u{304C}") == "\u{304C}")
+        #expect(strip("\u{AC00}") == "\u{AC00}")
+    }
+
+    @Test func widthInsensitive() throws {
+        #expect(try find("Swift", in: "\u{FF33}\u{FF57}\u{FF49}\u{FF46}\u{FF54}", .widthInsensitive) == "\u{FF33}\u{FF57}\u{FF49}\u{FF46}\u{FF54}")
+        #expect(try find("\u{30A2}", in: "\u{FF71}", .widthInsensitive) == "\u{FF71}")
+        #expect(try find("swift", in: "\u{FF33}wift", .widthInsensitive) == nil)
+    }
+
+    @Test func halfWidth() {
+        func half(_ scalar: UnicodeScalar) -> UnicodeScalar { scalar._toHalfWidth() }
+        #expect(half("\u{FF01}") == "!")
+        #expect(half("\u{FF5E}") == "~")
+        #expect(half("\u{FF5F}") == "\u{2985}")
+        #expect(half("\u{FFE5}") == "\u{A5}")
+        #expect(half("\u{FFEE}") == "\u{25CB}")
+        #expect(half("\u{FFEF}") == "\u{FFEF}")
+        #expect(half("A") == "A")
+    }
+}
+#endif
 
 #if FOUNDATION_FRAMEWORK
 
