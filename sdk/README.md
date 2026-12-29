@@ -258,7 +258,8 @@ Every SDK build checks its bundle before it is packed for release
   `_WASI_EMULATED_SIGNAL` and `-lwasi-emulated-signal`);
 - **Foundation's tests**, on wasm (but the threads target, whose runtime
   has no swift-testing): `Isomer/Tests/FoundationTests` built against the
-  bundle and run under WasmKit (the formatters, above);
+  bundle and run under WasmKit (the formatters, above, and searching and
+  comparing strings beyond ASCII);
 - **the threads target's**, in the threads SDKs, under WasmKit 0.5.0 with
   WASI Threads: the client and the C++ interop client (with -i18n, the
   client's French date and German number too), and `sdk-check
